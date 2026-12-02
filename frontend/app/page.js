@@ -5,6 +5,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useToast } from "./components/Toast";
 import ApprovalCard from "./components/ApprovalCard";
+import OrderTriage from "./components/OrderTriage";
 import { API_BASE, WS_BASE } from "./lib/api";
 import { closeTranscriptSocket, humanReplyFromEvent, mergeHumanReply, mergeTranscript } from "./lib/transcript.mjs";
 import { getPortalToken, signIn, signOut, signOutIfCurrent } from "./lib/supabase-auth";
@@ -19,6 +20,9 @@ export default function CustomerChatPage() {
   const [reconnectCountdown, setReconnectCountdown] = useState(0);
   const [chatMode, setChatMode] = useState("ai"); // "ai" or "human"
   const typingTimeoutRef = useRef(null);
+  const [orderHelp, setOrderHelp] = useState(null);
+  const [orderHelpPending, setOrderHelpPending] = useState(false);
+  const orderHelpInFlight = useRef(false);
 
   // Customer Identity
   const [customerEmail, setCustomerEmail] = useState("");
@@ -51,7 +55,7 @@ export default function CustomerChatPage() {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
   };
-  useEffect(scrollToBottom, [messages, isTyping, autoScroll]);
+  useEffect(scrollToBottom, [messages, isTyping, autoScroll, orderHelp]);
 
   const handleScroll = () => {
     const el = messagesContainerRef.current;
@@ -108,6 +112,7 @@ export default function CustomerChatPage() {
       if (data.type === "system") {
         if (data.session_id) setSessionId(data.session_id);
         if (data.mode) setChatMode(data.mode);
+        if (Array.isArray(data.history)) setOrderHelp(data.order_triage || null);
         
         // Load history on reconnect, retaining a reply received before the snapshot.
         const earlyReplies = repliesBeforeHistory || [];
@@ -136,6 +141,14 @@ export default function CustomerChatPage() {
           });
         }
         setIsTyping(false);
+      } else if (data.type === "order_triage") {
+        orderHelpInFlight.current = false;
+        setOrderHelpPending(false);
+        setOrderHelp((previous) => {
+          if (data.state && data.state.revision < (previous?.state?.revision ?? 0)) return previous;
+          return { ...previous, ...data };
+        });
+        setAutoScroll(true);
       } else if (data.type === "mode_change") {
         setChatMode(data.mode);
         setIsTyping(false);
@@ -180,6 +193,8 @@ export default function CustomerChatPage() {
       closeTranscriptSocket(ws);
       setIsConnected(false);
       setIsTyping(false);
+      orderHelpInFlight.current = false;
+      setOrderHelpPending(false);
       if (typingTimeoutRef.current) { clearTimeout(typingTimeoutRef.current); typingTimeoutRef.current = null; }
       
       if (event.code === 1008 || !getPortalToken("customer")) {
@@ -189,6 +204,7 @@ export default function CustomerChatPage() {
         setSessionId(null);
         setIdentifiedCustomer(null);
         setMessages([]);
+        setOrderHelp(null);
         setCustomerHistory(null);
         setHistoryError("");
         setDrawerOpen(false);
@@ -387,6 +403,19 @@ export default function CustomerChatPage() {
     setAutoScroll(true);
   };
 
+  const sendOrderHelp = (action) => {
+    const socket = wsRef.current;
+    if (socket?.readyState !== WebSocket.OPEN || orderHelpInFlight.current) return;
+    socket.send(JSON.stringify({
+      type: "order_triage",
+      client_request_id: crypto.randomUUID(),
+      revision: orderHelp?.state?.revision ?? 0,
+      action,
+    }));
+    orderHelpInFlight.current = true;
+    setOrderHelpPending(true);
+  };
+
   const endChat = useCallback(() => {
     const socket = wsRef.current;
     wsRef.current = null;
@@ -404,6 +433,9 @@ export default function CustomerChatPage() {
     setSessionId(null);
     setIdentifiedCustomer(null);
     setMessages([]);
+    orderHelpInFlight.current = false;
+    setOrderHelpPending(false);
+    setOrderHelp(null);
     setShowIdentityModal(true);
     setDrawerOpen(false);
     toast("Chat ended securely.", "success");
@@ -703,6 +735,13 @@ export default function CustomerChatPage() {
               </div>
             )}
 
+            <OrderTriage
+              reply={orderHelp}
+              send={sendOrderHelp}
+              disabled={!isConnected || orderHelpPending}
+              closeOrders={() => setOrderHelp((reply) => ({ ...reply, orders: null }))}
+            />
+
             {/* Scroll anchor */}
             <div ref={messagesEndRef} />
           </div>
@@ -724,6 +763,14 @@ export default function CustomerChatPage() {
         {/* Input Bar */}
         <div className="border-t border-[var(--border)] bg-[var(--bg-secondary)]/95 backdrop-blur-xl shrink-0">
           <form onSubmit={sendMessage} className="max-w-3xl mx-auto px-4 sm:px-6 py-4">
+            <button
+              type="button"
+              onClick={() => sendOrderHelp({ kind: "open" })}
+              disabled={!isConnected || orderHelpPending}
+              className="mb-2 rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm hover:border-indigo-500 disabled:opacity-50"
+            >
+              Help with an order
+            </button>
             <div className="flex gap-2 items-end">
               <div className="flex-1 relative">
                 <input
@@ -839,7 +886,11 @@ export default function CustomerChatPage() {
                           "bg-indigo-500/10 text-indigo-400"
                         }`}>{o.status}</span>
                       </div>
-                      <p className="text-[10px] text-[var(--text-muted)] truncate">{o.products?.name}</p>
+                      <ul className="text-[10px] text-[var(--text-muted)]">
+                        {o.order_items?.map((line) => (
+                          <li key={line.line_number}>{line.products?.name} × {line.quantity}</li>
+                        ))}
+                      </ul>
                       <p className="text-[10px] text-[var(--text-muted)] mt-1">{new Date(o.order_date).toLocaleDateString()}</p>
                     </div>
                   ))}

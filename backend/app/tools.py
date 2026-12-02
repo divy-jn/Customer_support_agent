@@ -102,7 +102,12 @@ def get_customer_history(customer_id: int) -> str:
         customer_resp = supabase.table("customers").select("id").eq("id", customer_id).execute()
         if not customer_resp.data:
             return json.dumps({"error": f"Customer #{customer_id} not found"})
-        orders_resp = supabase.table("orders").select("*, products(name, category)").eq("customer_id", customer_id).order("order_date", desc=True).limit(10).execute()
+        orders_resp = (
+            supabase.table("orders")
+            .select("*, products(name, category), order_items(line_number, quantity, products(name))")
+            .eq("customer_id", customer_id).order("order_date", desc=True)
+            .order("line_number", foreign_table="order_items").limit(10).execute()
+        )
         tickets_resp = supabase.table("tickets").select("id, subject, type, status, priority, channel, satisfaction_rating, created_at").eq("customer_id", customer_id).order("created_at", desc=True).limit(10).execute()
         return json.dumps({
             "customer_id": customer_id,

@@ -36,7 +36,13 @@ export default defineConfig({
       command: 'python -m tests.e2e_test_server',
       cwd: '../backend',
       url: 'http://127.0.0.1:8002/health',
-      reuseExistingServer: !process.env.CI,
+      env: {
+        APP_ENVIRONMENT: 'test',
+        SUPABASE_URL: 'https://database.example.test',
+        SUPABASE_KEY: 'local-e2e-placeholder',
+        JWT_SECRET: 'dev-secret-key-that-is-long-enough-for-testing-purposes',
+      },
+      reuseExistingServer: !process.env.CI && !process.env.TEST_DEMO_POSTGREST_PORT,
       timeout: 45000,
     },
     {

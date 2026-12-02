@@ -24,6 +24,7 @@ from app.agents.approval_service import (
     ApprovalClaimOutcome,
 )
 from app.models import ApprovalStatus, PendingApproval
+from app.order_triage import handle_triage_action, order_triage
 from app.email_service import send_escalation_email
 from app.tools import complete_pending_handoff, get_pending_handoff, lookup_customer
 from app.guardrails import validate_input, validate_output, get_rejection_message
@@ -328,8 +329,8 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                 }
             })
 
-    # Send welcome message with session ID and history
-    await manager.send_personal_message({
+    # Send the claim with the session snapshot, outside the chat transcript.
+    welcome = {
         "type": "system",
         "session_id": session_id,
         "mode": session.get("mode", "ai"),
@@ -337,7 +338,16 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
         "agent_name": "Adi",
         "history": history,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-    }, session_id)
+    }
+    if persisted and customer_id is not None and persisted.get("session_revision") is not None:
+        try:
+            triage = await asyncio.to_thread(order_triage, customer_id, session_id)
+            if isinstance(triage, dict) and isinstance(triage.get("state"), dict):
+                welcome["order_triage"] = triage
+        except Exception:
+            logger.warning("Order triage restoration unavailable", exc_info=True)
+            welcome["order_triage"] = {"status": "unavailable", "message": "Order help could not be restored. Try opening it again."}
+    await manager.send_personal_message(welcome, session_id)
 
     rate_limit_window = 60
     rate_limit_max = settings.ws_message_rate_limit
@@ -350,6 +360,14 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
             except RuntimeError:
                 logger.warning(f"WebSocket {session_id} receive_text failed (likely disconnected already).")
                 break
+
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                data = {"message": raw}
+            if not isinstance(data, dict):
+                continue
+            is_triage = data.get("type") == "order_triage"
 
             # Limit by authenticated customer identity, not socket/session ID, so
             # reconnecting or opening another tab cannot reset the message budget.
@@ -364,20 +382,23 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
             )
             if not allowed:
                 await websocket.send_text(json.dumps({
-                    "type": "error",
+                    "type": "order_triage" if is_triage else "error",
                     "message": "Rate limit exceeded. Please wait a moment before sending more messages."
                 }))
                 continue
 
-            try:
-                data = json.loads(raw)
-                message = data.get("message", "").strip()
-                client_request_id = data.get("client_request_id")
-                # Ignore customer_id in JSON payload, use authenticated_customer_id
-            except json.JSONDecodeError:
-                message = raw.strip()
-                client_request_id = None
-                
+            if is_triage:
+                try:
+                    result = await asyncio.to_thread(handle_triage_action, customer_id, session_id, data)
+                except Exception:
+                    logger.warning("Order triage action unavailable", exc_info=True)
+                    result = {"status": "unavailable", "message": "Order help is temporarily unavailable. Try again."}
+                # A second tab may now own the manager's session socket. Reply to the caller.
+                await websocket.send_json({"type": "order_triage", **result})
+                continue
+
+            message = data.get("message", "").strip()
+            client_request_id = data.get("client_request_id")
             if not client_request_id:
                 await manager.send_personal_message({
                     "type": "error",

@@ -42,3 +42,9 @@ NEXT_PUBLIC_WS_URL=wss://api.yourdomain.com
 - `npm run dev`: Start the development server
 - `npm run lint`: Run ESLint checks
 - `npm run build`: Create an optimized production build
+
+## Order triage browser integration
+
+The D07 Playwright case requires a disposable local PostgreSQL database with the demo seed and the order triage schema, served by PostgREST. Set `TEST_DEMO_POSTGREST_PORT` to the loopback gateway port and `TEST_DEMO_GATEWAY_SECRET` to its test JWT signing secret. From `frontend`, run `npm run test:e2e -- e2e/order_triage.spec.js`.
+
+With the port unset, Playwright skips the case and reports the prerequisite. With the port set, the preflight checks Mira's D07 basket through the real `order_triage` RPC before the browser flow begins. Gateway and seed errors fail the test.

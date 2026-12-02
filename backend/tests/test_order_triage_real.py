@@ -1,0 +1,319 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timezone
+from threading import Barrier
+from uuid import uuid4
+
+import psycopg2
+import pytest
+from psycopg2.extras import Json
+
+from tests.conftest import _is_safe_test_database_dsn, get_test_postgres_dsn
+from tests.test_order_triage import request_action
+
+pytestmark = pytest.mark.requires_postgres
+
+
+@pytest.fixture(scope="module")
+def triage_data():
+    dsn = get_test_postgres_dsn()
+    if not _is_safe_test_database_dsn(dsn) or psycopg2.extensions.parse_dsn(dsn)["dbname"] == "intellisupport_demo":
+        pytest.skip("Order triage requires a disposable loopback test database.")
+
+    suffix = uuid4().hex
+    with closing(psycopg2.connect(dsn)) as conn:
+        with conn, conn.cursor() as cur:
+            def insert(query, *params):
+                cur.execute(query + " RETURNING id", params)
+                return cur.fetchone()[0]
+
+            mira, asha = [
+                insert("INSERT INTO customers (name, email) VALUES (%s, %s)", name, f"{suffix}-{name}@example.test")
+                for name in ("Mira", "Asha")
+            ]
+            buds, hub = [
+                insert(
+                    "INSERT INTO products (sku, name, category, price, warranty_months, in_box_accessories) "
+                    "VALUES (%s, %s, 'accessories', 100, 6, %s)",
+                    f"{suffix}-{name}", name, accessories,
+                )
+                for name, accessories in (("BassBuds TWS", ["Charging case", "Ear tips"]), ("USB-C Ethernet Hub", []))
+            ]
+            d07, multi = [
+                insert(
+                    "INSERT INTO orders (customer_id, product_id, status, order_date, shipped_at, delivered_at) "
+                    "VALUES (%s, %s, 'delivered', NOW() - interval '3 days', NOW() - interval '2 days', "
+                    "NOW() - interval '1 day')",
+                    mira, product,
+                )
+                for product in (buds, hub)
+            ]
+            d07_buds, d07_hub, multi_hub, multi_buds = [
+                insert(
+                    "INSERT INTO order_items (order_id, line_number, product_id, quantity, unit_price_inr) "
+                    "VALUES (%s, %s, %s, %s, 100)",
+                    order, line, product, quantity,
+                )
+                for order, line, product, quantity in (
+                    (d07, 1, buds, 1), (d07, 2, hub, 1), (multi, 1, hub, 3), (multi, 2, buds, 1),
+                )
+            ]
+
+        try:
+            yield {
+                "dsn": dsn, "mira": mira, "asha": asha, "d07": d07, "multi": multi,
+                "d07_buds": d07_buds, "d07_hub": d07_hub, "multi_hub": multi_hub, "multi_buds": multi_buds,
+            }
+        finally:
+            with conn, conn.cursor() as cur:
+                cur.execute("DELETE FROM customers WHERE id IN (%s, %s)", (mira, asha))
+                cur.execute("DELETE FROM products WHERE id IN (%s, %s)", (buds, hub))
+
+
+@pytest.fixture
+def chat(triage_data):
+    customer = triage_data["mira"]
+    session = str(uuid4())
+
+    def submit(kind=None, revision=0, *, customer_id=customer, request_id=None, **fields):
+        request = request_action(kind, revision, request_id, **fields) if kind else None
+        return call_rpc(triage_data["dsn"], customer_id, session, request)
+
+    return submit, session
+
+
+def call_rpc(dsn, customer_id, session, request):
+    with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL ROLE service_role")
+        cur.execute("SELECT public.order_triage(%s, %s, %s, %s, %s)", (
+            customer_id, session,
+            request["client_request_id"] if request else None,
+            request["revision"] if request else None,
+            Json(request["action"]) if request else None,
+        ))
+        return cur.fetchone()[0]
+
+
+def test_d07_accessory_uses_only_selected_line_and_restores(triage_data, chat):
+    submit, _ = chat
+    order = triage_data["d07"]
+    buds = triage_data["d07_buds"]
+    listed = next(row for row in submit("open")["orders"] if row["id"] == order)
+    assert listed["items"] == ["BassBuds TWS", "USB-C Ethernet Hub"]
+    chosen = submit("select_order", order_id=order, order_status=listed["status"])
+    assert chosen["state"]["order"] == {"id": order, "status": "delivered"}
+    lines = submit("select_issue", 1, issue="missing_contents")["state"]["lines"]
+    assert [line["id"] for line in lines] == [buds, triage_data["d07_hub"]]
+    assert lines[0]["accessories"] == ["Charging case", "Ear tips"]
+    assert lines[1]["accessories"] == []
+    partial = submit("select_lines", 2, lines=[{"line_id": buds, "quantity": 1}])["state"]
+    assert partial["step"] == "accessories"
+    assert submit()["state"] == partial
+    assert submit("select_accessories", 3, lines=[{"line_id": buds, "accessory": "Power adapter"}])["status"] == "invalid"
+    summary = submit("select_accessories", 3, lines=[{"line_id": buds, "accessory": "Ear tips"}])["state"]
+    assert summary["step"] == "review"
+    assert summary["selected_lines"] == [
+        {"line_id": buds, "name": "BassBuds TWS", "quantity": 1, "accessory": "Ear tips"},
+    ]
+    assert summary["claim_id"] == chosen["state"]["claim_id"]
+    assert submit()["state"] == summary
+
+
+def test_multiple_lines_allow_partial_quantities_and_keep_distinct_reports(triage_data, chat):
+    submit, _ = chat
+    hub, buds = triage_data["multi_hub"], triage_data["multi_buds"]
+    submit("select_order", order_id=triage_data["multi"], order_status="delivered")
+    submit("select_issue", 1, issue="missing_contents")
+    for quantity in (0, -1, 1.5, 4):
+        assert submit("select_lines", 2, lines=[{"line_id": hub, "quantity": quantity}])["status"] == "invalid"
+    assert submit("select_lines", 2, lines=[{"line_id": triage_data["d07_hub"], "quantity": 1}])["status"] == "invalid"
+    assert submit("select_lines", 2, lines=[{"line_id": hub, "quantity": 1}] * 2)["status"] == "invalid"
+    response = submit("select_lines", 2, lines=[{"line_id": hub, "quantity": 2}, {"line_id": buds, "quantity": 1}])
+    assert response["state"]["step"] == "accessories"
+    choices = [{"line_id": hub, "accessory": None}, {"line_id": buds, "accessory": "Ear tips"}]
+    assert submit("select_accessories", 3, lines=[choices[0]] * 2)["status"] == "invalid"
+    assert submit("select_accessories", 3, lines=[dict(choices[0], accessory="Ear tips"), choices[1]])["status"] == "invalid"
+    result = submit("select_accessories", 3, lines=choices)
+    assert result["state"]["step"] == "review"
+    assert [(line["quantity"], line["accessory"]) for line in result["state"]["selected_lines"]] == [
+        (2, None), (1, "Ear tips"),
+    ]
+
+
+@pytest.mark.parametrize("change", ["lower_quantity", "remove_line"])
+def test_accessory_submission_revalidates_saved_basket(triage_data, chat, change):
+    submit, _ = chat
+    order, buds = triage_data["multi"], triage_data["multi_buds"]
+    with closing(psycopg2.connect(triage_data["dsn"])) as conn:
+        with conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO order_items (order_id, line_number, product_id, quantity, unit_price_inr) "
+                "SELECT order_id, 3, product_id, 3, unit_price_inr FROM order_items WHERE id = %s RETURNING id",
+                (triage_data["multi_hub"],),
+            )
+            (changed_line,) = cur.fetchone()
+
+        try:
+            claim = submit("select_order", order_id=order, order_status="delivered")["state"]
+            submit("select_issue", 1, issue="missing_contents")
+            lines = [{"line_id": buds, "quantity": 1}, {"line_id": changed_line, "quantity": 3}]
+            assert submit("select_lines", 2, lines=lines)["state"]["step"] == "accessories"
+            with conn, conn.cursor() as cur:
+                if change == "lower_quantity":
+                    cur.execute("UPDATE order_items SET quantity = 2 WHERE id = %s", (changed_line,))
+                else:
+                    cur.execute("DELETE FROM order_items WHERE id = %s", (changed_line,))
+
+            choices = [{"line_id": buds, "accessory": "Ear tips"}, {"line_id": changed_line, "accessory": None}]
+            result = submit("select_accessories", 3, lines=choices)
+            assert result["status"] == "basket_changed" and result["outcome"] is None
+            assert "Select the affected items and quantities again" in result["message"]
+            state = result["state"]
+            assert (state["claim_id"], state["step"], state["revision"]) == (claim["claim_id"], "lines", 4)
+            assert state["issue"] == "missing_contents" and state["selected_lines"] == []
+            current = {line["id"]: line["quantity"] for line in state["lines"]}
+            assert current[buds] == 1
+            assert current.get(changed_line) == (2 if change == "lower_quantity" else None)
+            retry = submit("select_accessories", 3, lines=choices)
+            assert retry["status"] == "stale" and retry["state"] == state
+            assert submit()["state"] == state
+
+            assert submit("select_lines", 4, lines=lines[:1])["state"]["step"] == "accessories"
+            summary = submit("select_accessories", 5, lines=choices[:1])["state"]
+            assert summary["step"] == "review"
+            assert [line["line_id"] for line in summary["selected_lines"]] == [buds]
+        finally:
+            with conn, conn.cursor() as cur:
+                cur.execute("DELETE FROM order_items WHERE id = %s", (changed_line,))
+
+
+def test_pre_shipment_help_reads_recorded_fulfillment_without_advancing_claim(triage_data, chat):
+    submit, _ = chat
+    with closing(psycopg2.connect(triage_data["dsn"])) as conn, conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO orders (customer_id, product_id, status, order_date, processing_started_at) "
+            "SELECT customer_id, product_id, 'active', '2026-12-02 07:35Z', '2026-12-02 07:55Z' "
+            "FROM orders WHERE id = %s RETURNING id",
+            (triage_data["d07"],),
+        )
+        (order,) = cur.fetchone()
+    state = submit("select_order", order_id=order, order_status="active")["state"]
+    result = submit("select_issue", 1, issue="pre_shipment_help")
+    assert result["status"] == "ok" and result["state"] == state and result["outcome"] is None
+    facts = result["pre_shipment"]
+    assert facts["status"] == "active" and facts["shipped_at"] is None
+    assert datetime.fromisoformat(facts["order_date"]) == datetime(2026, 12, 2, 7, 35, tzinfo=timezone.utc)
+    assert datetime.fromisoformat(facts["processing_started_at"]) == datetime(2026, 12, 2, 7, 55, tzinfo=timezone.utc)
+
+    with closing(psycopg2.connect(triage_data["dsn"])) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE orders SET status = 'shipped', shipped_at = '2026-12-02 07:59Z' WHERE id = %s", (order,))
+    shipped = submit("select_issue", 1, issue="pre_shipment_help")
+    assert shipped["status"] == "order_changed" and "pre_shipment" not in shipped
+    assert [issue["id"] for issue in shipped["state"]["issues"]] == ["tracking", "delivery_delay"]
+
+
+def test_other_customer_cannot_list_select_restore_or_mutate(triage_data, chat):
+    submit, session = chat
+    asha, dsn, order = triage_data["asha"], triage_data["dsn"], triage_data["d07"]
+    asha_session = str(uuid4())
+    assert call_rpc(dsn, asha, asha_session, request_action("open"))["orders"] == []
+    lookup = request_action("select_order", order_id=order, order_status="delivered")
+    assert call_rpc(dsn, asha, asha_session, lookup)["status"] == "not_found"
+    assert submit("select_order", order_id=order, order_status="delivered")["status"] == "ok"
+    assert call_rpc(dsn, asha, session, None)["state"] is None
+    denied = call_rpc(dsn, asha, session, request_action("select_issue", 1, issue="delivery_dispute"))
+    assert denied["status"] == "not_found" and denied["state"] is None
+    assert submit()["state"]["step"] == "issue"
+
+
+def test_order_dispute_skips_lines_and_stale_action_cannot_erase_it(triage_data, chat):
+    submit, _ = chat
+    req_id = uuid4()
+    first = submit("select_order", request_id=req_id, order_id=triage_data["d07"], order_status="delivered")
+    result = submit("select_issue", 1, issue="delivery_dispute")
+    assert result["state"]["step"] == "review" and result["state"]["selected_lines"] == []
+    stale = submit("select_issue", 1, issue="missing_contents")
+    assert stale["status"] == "stale" and stale["state"] == result["state"]
+    retry = submit("select_order", request_id=req_id, order_id=triage_data["d07"], order_status="delivered")
+    assert retry["outcome"] == first["outcome"] and retry["state"] == result["state"]
+    collision = submit("select_order", request_id=req_id, order_id=triage_data["multi"], order_status="delivered")
+    assert collision["status"] == "conflict" and collision["state"] == result["state"]
+    another = submit("select_order", 2, order_id=triage_data["multi"], order_status="delivered")
+    assert another["state"]["claim_id"] != first["state"]["claim_id"]
+    assert another["state"]["revision"] == 3
+
+
+def test_simultaneous_actions_and_retries_leave_one_outcome(triage_data, chat):
+    submit, session = chat
+    dsn, order = triage_data["dsn"], triage_data["d07"]
+    same_request = uuid4()
+    barrier = Barrier(3)
+
+    def send(request_id):
+        barrier.wait(timeout=5)
+        return submit("select_order", request_id=request_id, order_id=order, order_status="delivered")
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        a, b, other = list(pool.map(send, [same_request, same_request, uuid4()]))
+    assert a == b
+    assert {a["status"], other["status"]} == {"ok", "stale"}
+    assert len({result["state"]["claim_id"] for result in (a, b, other)}) == 1
+    with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SELECT id FROM conversations WHERE session_id = %s", (session,))
+        (conversation_id,) = cur.fetchone()
+        cur.execute("SELECT count(*) FROM order_triage_claims WHERE conversation_id = %s", (conversation_id,))
+        assert cur.fetchone() == (1,)
+        cur.execute("SELECT count(*) FROM order_triage_requests WHERE conversation_id = %s", (conversation_id,))
+        assert cur.fetchone() == (1,)
+
+    simultaneous_retry = Barrier(2)
+    issue_request = uuid4()
+
+    def select_issue(_):
+        simultaneous_retry.wait(timeout=5)
+        return submit("select_issue", 1, request_id=issue_request, issue="delivery_dispute")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, repeat = list(pool.map(select_issue, range(2)))
+    assert first == repeat
+    assert first["outcome"] == {"claim_id": a["state"]["claim_id"], "revision": 2}
+
+
+def test_changed_order_refreshes_options_and_quantity_draft(triage_data, chat):
+    submit, _ = chat
+    dsn, order = triage_data["dsn"], triage_data["d07"]
+    submit("select_order", order_id=order, order_status="delivered")
+    submit("select_issue", 1, issue="missing_contents")
+    submit("select_lines", 2, lines=[{"line_id": triage_data["d07_buds"], "quantity": 1}])
+
+    def set_status(status):
+        with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+            cur.execute("UPDATE orders SET status = %s WHERE id = %s", (status, order))
+
+    set_status("refunded")
+    try:
+        response = submit("select_accessories", 3, lines=[{"line_id": triage_data["d07_buds"], "accessory": "Ear tips"}])
+        assert response["status"] == "order_changed"
+        state = response["state"]
+        assert state["step"] == "issue" and state["order"]["status"] == "refunded"
+        assert state["selected_lines"] == [] and state["revision"] == 4
+        assert [item["id"] for item in state["issues"]] == ["order_status"]
+        assert submit()["state"] == state
+        assert submit("select_issue", 4, issue="missing_contents")["status"] == "invalid"
+        late = submit("select_order", 4, order_id=order, order_status="delivered")
+        assert late["status"] == "order_changed"
+        assert late["state"]["issues"] == state["issues"]
+    finally:
+        set_status("delivered")
+
+
+@pytest.mark.parametrize("role", ["anon", "authenticated"])
+def test_tables_and_rpc_are_service_only(triage_data, role):
+    with closing(psycopg2.connect(triage_data["dsn"])) as conn, conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT has_table_privilege(%s, 'order_triage_claims', 'SELECT'), "
+            "has_table_privilege(%s, 'order_triage_requests', 'SELECT'), "
+            "has_function_privilege(%s, 'order_triage(bigint,text,uuid,bigint,jsonb)', 'EXECUTE')",
+            (role, role, role),
+        )
+        assert cur.fetchone() == (False, False, False)

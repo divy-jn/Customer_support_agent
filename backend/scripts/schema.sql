@@ -1284,5 +1284,341 @@ $$;
 REVOKE EXECUTE ON FUNCTION enqueue_custom_email_outbox_event FROM public, anon, authenticated;
 GRANT EXECUTE ON FUNCTION enqueue_custom_email_outbox_event TO service_role;
 
+-- BEGIN ORDER TRIAGE (also applied independently by rebuild_demo --add-order-triage)
+CREATE TABLE IF NOT EXISTS public.order_triage_claims (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    conversation_id bigint NOT NULL REFERENCES public.conversations(id) ON DELETE CASCADE,
+    customer_id bigint NOT NULL,
+    order_id bigint NOT NULL,
+    order_status text NOT NULL,
+    revision bigint NOT NULL CHECK (revision > 0),
+    step text NOT NULL CHECK (step IN ('issue', 'lines', 'accessories', 'review')),
+    issue text,
+    selected_lines jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(selected_lines) = 'array'),
+    UNIQUE (conversation_id, revision),
+    FOREIGN KEY (order_id, customer_id) REFERENCES public.orders(id, customer_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS order_triage_claims_order_owner_idx
+    ON public.order_triage_claims (order_id, customer_id);
+
+CREATE TABLE IF NOT EXISTS public.order_triage_requests (
+    conversation_id bigint NOT NULL REFERENCES public.conversations(id) ON DELETE CASCADE,
+    request_id uuid NOT NULL,
+    request jsonb NOT NULL,
+    claim_id uuid NOT NULL REFERENCES public.order_triage_claims(id) ON DELETE CASCADE,
+    accepted_revision bigint NOT NULL,
+    PRIMARY KEY (conversation_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS order_triage_requests_claim_idx
+    ON public.order_triage_requests (claim_id);
+
+ALTER TABLE public.order_triage_claims ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.order_triage_requests ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.order_triage_claims, public.order_triage_requests FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.order_triage_claims TO service_role;
+GRANT SELECT, INSERT ON public.order_triage_requests TO service_role;
+DROP POLICY IF EXISTS service_role_all_order_triage_claims ON public.order_triage_claims;
+CREATE POLICY service_role_all_order_triage_claims ON public.order_triage_claims
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS service_role_all_order_triage_requests ON public.order_triage_requests;
+CREATE POLICY service_role_all_order_triage_requests ON public.order_triage_requests
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+CREATE OR REPLACE FUNCTION public.order_triage_issue_options(p_status text)
+RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
+    SELECT CASE p_status
+        WHEN 'active' THEN '[
+            {"id":"order_status","label":"Order status"},
+            {"id":"pre_shipment_help","label":"Help before shipment"}
+        ]'::jsonb
+        WHEN 'shipped' THEN '[
+            {"id":"tracking","label":"Track shipment"},
+            {"id":"delivery_delay","label":"Delivery delay"}
+        ]'::jsonb
+        WHEN 'delivered' THEN '[
+            {"id":"wrong_item","label":"Wrong item"},
+            {"id":"damaged_or_defective","label":"Damaged or defective product"},
+            {"id":"missing_contents","label":"Missing item or accessory"},
+            {"id":"delivery_dispute","label":"Marked delivered but not received"}
+        ]'::jsonb
+        WHEN 'cancelled' THEN '[{"id":"order_status","label":"Cancelled order status and help"}]'::jsonb
+        WHEN 'refunded' THEN '[{"id":"order_status","label":"Refunded order status and help"}]'::jsonb
+        ELSE '[]'::jsonb
+    END;
+$$;
+REVOKE EXECUTE ON FUNCTION public.order_triage_issue_options(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.order_triage_issue_options(text) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.order_triage(
+    p_customer_id bigint, p_session_id text, p_request_id uuid, p_revision bigint, p_action jsonb
+) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    v_kind text := p_action->>'kind';
+    v_conversation public.conversations%ROWTYPE;
+    v_claim public.order_triage_claims%ROWTYPE;
+    v_order public.orders%ROWTYPE;
+    v_target public.orders%ROWTYPE;
+    v_receipt public.order_triage_requests%ROWTYPE;
+    v_request jsonb := jsonb_build_object('revision', p_revision, 'action', p_action);
+    v_result text := 'ok';
+    v_message text;
+    v_outcome jsonb;
+    v_revision bigint;
+    v_issue text;
+    v_step text;
+    v_lines jsonb := '[]';
+    v_selected jsonb := '[]';
+    v_state jsonb;
+    v_orders jsonb;
+    v_entry jsonb;
+    v_line jsonb;
+    v_current_lines jsonb;
+    v_pre_shipment jsonb;
+    v_accessory jsonb;
+    v_quantity numeric;
+    v_seen text[] := '{}';
+BEGIN
+    -- Serialize transitions and request receipts across connections for this chat.
+    IF v_kind = 'select_order' THEN
+        INSERT INTO public.conversations (session_id, customer_id)
+        VALUES (p_session_id, p_customer_id)
+        ON CONFLICT (session_id) DO NOTHING;
+    END IF;
+    SELECT * INTO v_conversation FROM public.conversations
+    WHERE session_id = p_session_id FOR UPDATE;
+    IF v_conversation.id IS NOT NULL AND v_conversation.customer_id IS DISTINCT FROM p_customer_id THEN
+        RETURN jsonb_build_object('status', 'not_found', 'message', 'Chat unavailable.', 'state', NULL);
+    END IF;
+
+    SELECT * INTO v_claim FROM public.order_triage_claims
+    WHERE conversation_id = v_conversation.id AND customer_id = p_customer_id
+    ORDER BY revision DESC LIMIT 1;
+    IF v_claim.id IS NOT NULL THEN
+        SELECT * INTO STRICT v_order FROM public.orders
+        WHERE id = v_claim.order_id AND customer_id = p_customer_id FOR SHARE;
+        IF v_claim.step <> 'review' AND v_order.status <> v_claim.order_status THEN
+            UPDATE public.order_triage_claims
+            SET order_status = v_order.status, step = 'issue', issue = NULL, selected_lines = '[]',
+                revision = revision + 1
+            WHERE id = v_claim.id RETURNING * INTO v_claim;
+            v_result := 'order_changed';
+            v_message := 'The order status changed. Choose from the updated options.';
+        END IF;
+    END IF;
+
+    <<transition>>
+    BEGIN
+        IF v_kind = 'open' THEN
+            SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                'id', o.id, 'status', o.status, 'order_date', o.order_date,
+                'items', (SELECT COALESCE(jsonb_agg(p.name ORDER BY li.line_number), '[]')
+                          FROM public.order_items li JOIN public.products p ON p.id = li.product_id
+                          WHERE li.order_id = o.id)
+            ) ORDER BY o.order_date DESC, o.id DESC), '[]')
+            INTO v_orders FROM public.orders o WHERE o.customer_id = p_customer_id;
+            EXIT transition;
+        END IF;
+        IF p_action IS NULL THEN
+            EXIT transition;
+        END IF;
+        IF p_request_id IS NULL OR p_revision IS NULL THEN
+            v_result := 'invalid';
+            v_message := 'Order help requires a request ID and revision.';
+            EXIT transition;
+        END IF;
+        SELECT * INTO v_receipt FROM public.order_triage_requests
+        WHERE conversation_id = v_conversation.id AND request_id = p_request_id;
+        IF FOUND THEN
+            IF v_receipt.request = v_request THEN
+                v_outcome := jsonb_build_object('claim_id', v_receipt.claim_id, 'revision', v_receipt.accepted_revision);
+            ELSE
+                v_result := 'conflict';
+                v_message := 'This request ID was already used for another selection.';
+            END IF;
+            EXIT transition;
+        END IF;
+        IF v_result = 'order_changed' THEN
+            EXIT transition;
+        END IF;
+        v_revision := COALESCE(v_claim.revision, 0);
+        IF p_revision <> v_revision THEN
+            v_result := 'stale';
+            v_message := 'Order help was updated. The latest selections are shown below.';
+            EXIT transition;
+        END IF;
+
+        IF v_kind = 'select_order' THEN
+            SELECT * INTO v_target FROM public.orders
+            WHERE id = (p_action->>'order_id')::bigint AND customer_id = p_customer_id FOR SHARE;
+            IF NOT FOUND THEN
+                v_result := 'not_found';
+                v_message := 'Order unavailable.';
+                EXIT transition;
+            END IF;
+            v_order := v_target;
+            IF v_claim.id IS NULL OR v_claim.step = 'review' THEN
+                INSERT INTO public.order_triage_claims (conversation_id, customer_id, order_id, order_status, revision, step)
+                VALUES (v_conversation.id, p_customer_id, v_order.id, v_order.status, v_revision + 1, 'issue')
+                RETURNING * INTO v_claim;
+            ELSE
+                UPDATE public.order_triage_claims
+                SET order_id = v_order.id, order_status = v_order.status, step = 'issue',
+                    issue = NULL, selected_lines = '[]', revision = v_revision + 1
+                WHERE id = v_claim.id RETURNING * INTO v_claim;
+            END IF;
+            IF p_action->>'order_status' IS DISTINCT FROM v_order.status THEN
+                v_result := 'order_changed';
+                v_message := 'The order status changed. Choose from the updated options.';
+            END IF;
+        ELSE
+            v_issue := v_claim.issue;
+            IF v_kind = 'select_issue' AND v_claim.step = 'issue' THEN
+                v_issue := p_action->>'issue';
+                IF NOT EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(public.order_triage_issue_options(v_order.status)) option
+                    WHERE option->>'id' = v_issue
+                ) THEN
+                    v_result := 'invalid';
+                    v_message := 'Choose an issue available for this order status.';
+                    EXIT transition;
+                END IF;
+                IF v_issue = 'pre_shipment_help' THEN
+                    v_pre_shipment := jsonb_build_object(
+                        'status', v_order.status, 'order_date', v_order.order_date,
+                        'processing_started_at', v_order.processing_started_at, 'shipped_at', v_order.shipped_at
+                    );
+                    EXIT transition;
+                END IF;
+                IF v_issue IN ('order_status', 'tracking') THEN
+                    v_message := CASE
+                        WHEN v_issue = 'tracking' AND v_order.tracking_number IS NOT NULL
+                            THEN 'Tracking number ' || v_order.tracking_number || '.'
+                        WHEN v_issue = 'tracking' THEN 'Tracking is unavailable for this shipment.'
+                        WHEN v_order.status = 'refunded' THEN 'This order was refunded. You can ask in chat about the refund.'
+                        WHEN v_order.status = 'cancelled' THEN 'This order was cancelled. You can ask in chat about the cancellation.'
+                        ELSE 'This order is awaiting shipment.'
+                    END;
+                    EXIT transition;
+                END IF;
+                v_step := CASE WHEN v_issue IN ('delivery_delay', 'delivery_dispute') THEN 'review' ELSE 'lines' END;
+            ELSIF v_kind = 'select_lines' AND v_claim.step = 'lines' THEN
+                IF jsonb_array_length(p_action->'lines') = 0 THEN
+                    v_result := 'invalid';
+                    v_message := 'Select at least one affected item.';
+                    EXIT transition;
+                END IF;
+                FOR v_entry IN SELECT value FROM jsonb_array_elements(p_action->'lines') LOOP
+                    SELECT jsonb_build_object('id', li.id, 'name', p.name, 'quantity', li.quantity)
+                    INTO v_line FROM public.order_items li JOIN public.products p ON p.id = li.product_id
+                    WHERE li.order_id = v_order.id AND li.id = (v_entry->>'line_id')::bigint
+                    FOR SHARE OF li, p;
+                    v_quantity := (v_entry->>'quantity')::numeric;
+                    IF v_line IS NULL OR (v_entry->>'line_id') = ANY(v_seen)
+                       OR v_quantity IS NULL OR v_quantity <> trunc(v_quantity)
+                       OR v_quantity < 1 OR v_quantity > (v_line->>'quantity')::int THEN
+                        v_result := 'invalid';
+                        v_message := 'Each affected item must belong to this order, appear once, and use a valid quantity.';
+                        EXIT transition;
+                    END IF;
+                    v_seen := array_append(v_seen, v_entry->>'line_id');
+                    v_selected := v_selected || jsonb_build_object(
+                        'line_id', v_line->'id', 'name', v_line->'name', 'quantity', v_quantity
+                    );
+                END LOOP;
+                v_step := CASE WHEN v_issue = 'missing_contents' THEN 'accessories' ELSE 'review' END;
+            ELSIF v_kind = 'select_accessories' AND v_claim.step = 'accessories' THEN
+                -- Lock all saved lines before checking the draft against the current basket.
+                SELECT COALESCE(jsonb_object_agg(line.id, to_jsonb(line)), '{}')
+                INTO v_current_lines
+                FROM (
+                    SELECT li.id, li.quantity, p.in_box_accessories
+                    FROM jsonb_array_elements(v_claim.selected_lines) selected
+                    JOIN public.order_items li ON li.id = (selected->>'line_id')::bigint
+                    JOIN public.products p ON p.id = li.product_id
+                    WHERE li.order_id = v_order.id
+                    ORDER BY li.id
+                    FOR SHARE OF li, p
+                ) line;
+                IF EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(v_claim.selected_lines) selected
+                    WHERE NOT (v_current_lines ? (selected->>'line_id'))
+                       OR (selected->>'quantity')::int
+                          > (v_current_lines->(selected->>'line_id')->>'quantity')::int
+                ) THEN
+                    UPDATE public.order_triage_claims
+                    SET step = 'lines', selected_lines = '[]', revision = v_revision + 1
+                    WHERE id = v_claim.id RETURNING * INTO v_claim;
+                    v_result := 'basket_changed';
+                    v_message := 'The items or quantities in this order changed. Select the affected items and quantities again.';
+                    EXIT transition;
+                END IF;
+                IF jsonb_array_length(p_action->'lines') <> jsonb_array_length(v_claim.selected_lines) THEN
+                    v_result := 'invalid';
+                    v_message := 'Choose what is missing for each affected item.';
+                    EXIT transition;
+                END IF;
+                FOR v_entry IN SELECT value FROM jsonb_array_elements(p_action->'lines') LOOP
+                    SELECT value INTO v_line FROM jsonb_array_elements(v_claim.selected_lines)
+                    WHERE value->'line_id' = v_entry->'line_id';
+                    v_accessory := v_entry->'accessory';
+                    IF v_line IS NULL OR (v_entry->>'line_id') = ANY(v_seen) OR v_accessory IS NULL
+                       OR (
+                            v_accessory <> 'null'
+                            AND NOT (v_current_lines->(v_entry->>'line_id')->'in_box_accessories' ? (v_accessory #>> '{}'))
+                       ) THEN
+                        v_result := 'invalid';
+                        v_message := 'Choose a recorded in-box accessory or report the purchased item as missing.';
+                        EXIT transition;
+                    END IF;
+                    v_seen := array_append(v_seen, v_entry->>'line_id');
+                    v_selected := v_selected || (v_line || jsonb_build_object('accessory', v_accessory));
+                END LOOP;
+                v_step := 'review';
+            ELSE
+                v_result := 'invalid';
+                v_message := 'This selection is unavailable at the current step.';
+                EXIT transition;
+            END IF;
+            UPDATE public.order_triage_claims
+            SET issue = v_issue, step = v_step, selected_lines = v_selected, revision = v_revision + 1
+            WHERE id = v_claim.id RETURNING * INTO v_claim;
+        END IF;
+
+        INSERT INTO public.order_triage_requests (conversation_id, request_id, request, claim_id, accepted_revision)
+        VALUES (v_conversation.id, p_request_id, v_request, v_claim.id, v_claim.revision);
+        v_outcome := jsonb_build_object('claim_id', v_claim.id, 'revision', v_claim.revision);
+    END transition;
+
+    IF v_claim.id IS NOT NULL THEN
+        IF v_claim.step IN ('lines', 'accessories') THEN
+            SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                'id', li.id, 'line_number', li.line_number, 'name', p.name, 'quantity', li.quantity,
+                'accessories', p.in_box_accessories
+            ) ORDER BY li.line_number), '[]') INTO v_lines
+            FROM public.order_items li JOIN public.products p ON p.id = li.product_id
+            WHERE li.order_id = v_claim.order_id;
+        END IF;
+        v_state := jsonb_build_object(
+            'claim_id', v_claim.id, 'revision', v_claim.revision, 'step', v_claim.step,
+            'order', jsonb_build_object('id', v_order.id, 'status', v_order.status),
+            'issue', v_claim.issue,
+            'issue_label', (SELECT option->>'label'
+                            FROM jsonb_array_elements(public.order_triage_issue_options(v_claim.order_status)) option
+                            WHERE option->>'id' = v_claim.issue),
+            'issues', CASE WHEN v_claim.step = 'issue' THEN public.order_triage_issue_options(v_order.status) ELSE '[]'::jsonb END,
+            'lines', v_lines, 'selected_lines', v_claim.selected_lines
+        );
+    END IF;
+    RETURN jsonb_build_object('status', v_result, 'message', v_message, 'orders', v_orders,
+                              'state', v_state, 'outcome', v_outcome)
+           || CASE WHEN v_pre_shipment IS NULL THEN '{}'::jsonb
+                   ELSE jsonb_build_object('pre_shipment', v_pre_shipment) END;
+END;
+$$;
+REVOKE EXECUTE ON FUNCTION public.order_triage(bigint, text, uuid, bigint, jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.order_triage(bigint, text, uuid, bigint, jsonb) TO service_role;
+-- END ORDER TRIAGE
+
 -- Force PostgREST to reload schema cache so changes are immediately visible
 NOTIFY pgrst, 'reload schema';

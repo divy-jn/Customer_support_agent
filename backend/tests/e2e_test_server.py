@@ -24,8 +24,9 @@ from typing import Optional
 
 import jwt
 import uvicorn
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
+from postgrest import SyncPostgrestClient
 
 # Ensure backend root is on sys.path
 backend_root = Path(__file__).resolve().parent.parent
@@ -139,20 +140,62 @@ from app.models import EscalationLifecycleStatus
 def mock_ensure_durable_escalation_state(session_id, customer_id):
     return EscalationLifecycleStatus.NONE
 
+
+demo_gateway = None
+demo_port = os.getenv("TEST_DEMO_POSTGREST_PORT")
+if demo_port:
+    demo_secret = os.getenv("TEST_DEMO_GATEWAY_SECRET")
+    if not demo_secret:
+        raise RuntimeError("TEST_DEMO_GATEWAY_SECRET is required when TEST_DEMO_POSTGREST_PORT is set.")
+    demo_gateway_token = jwt.encode(
+        {"role": "service_role", "exp": datetime.now(timezone.utc) + timedelta(hours=1)},
+        demo_secret, algorithm="HS256",
+    )
+    demo_gateway = SyncPostgrestClient(
+        f"http://127.0.0.1:{int(demo_port)}",
+        headers={"Authorization": "Bearer " + demo_gateway_token},
+    )
+
+
 class MockQuery:
-    def select(self, *args, **kwargs): return self
-    def eq(self, *args, **kwargs): return self
+    def __init__(self, name):
+        self.name = name
+        self.columns = "*"
+        self.filters = {}
+
+    def select(self, columns="*", **kwargs):
+        self.columns = columns
+        return self
+
+    def eq(self, field, value):
+        self.filters[field] = value
+        return self
+
     def limit(self, *args, **kwargs): return self
     def order(self, *args, **kwargs): return self
     def execute(self):
+        if demo_gateway is not None and self.name == "customers" and (
+            self.filters.get("email", "").endswith("@example.test") or self.filters.get("id", 1) != 1
+        ):
+            query = demo_gateway.table(self.name).select(self.columns)
+            for field, value in self.filters.items():
+                query = query.eq(field, value)
+            return query.execute()
         class Resp:
             data = [{"id": 1, "name": "Amit Sharma", "email": "amit.sharma@example.com", "customer_id": 1, "status": "delivered"}]
         return Resp()
 
 class MockSupabase:
     def table(self, name):
-        return MockQuery()
+        if demo_gateway is not None and name == "conversations":
+            return demo_gateway.table(name)
+        return MockQuery(name)
+
     def rpc(self, name, params=None):
+        if name == "order_triage":
+            if demo_gateway is None:
+                raise RuntimeError("The order triage integration requires a seeded local PostgREST gateway.")
+            return demo_gateway.rpc(name, params)
         class Rpc:
             def execute(self):
                 class Resp:
@@ -371,6 +414,37 @@ chat_handler_module.complete_pending_handoff = lambda *_: None
 async def e2e_health_check():
     """Fast health check for E2E webServer probe."""
     return {"status": "healthy", "service": "e2e-backend", "timestamp": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/api/test/e2e/order-triage-prerequisite")
+def order_triage_prerequisite():
+    if demo_gateway is None:
+        raise HTTPException(503, "Configure TEST_DEMO_POSTGREST_PORT and TEST_DEMO_GATEWAY_SECRET.")
+
+    try:
+        customers = demo_gateway.table("customers").select("id,name").eq("email", "demo03@example.test").execute().data
+        if customers != [{"id": 3, "name": "Mira"}]:
+            raise HTTPException(503, "The disposable gateway seed is missing Mira (demo03@example.test).")
+        result = demo_gateway.rpc("order_triage", {
+            "p_customer_id": customers[0]["id"], "p_session_id": str(uuid.uuid4()),
+            "p_request_id": None, "p_revision": None, "p_action": {"kind": "open"},
+        }).execute().data
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Order triage gateway preflight failed")
+        raise HTTPException(503, "Could not query the disposable PostgREST gateway or its order_triage RPC.") from exc
+
+    if not isinstance(result, dict) or result.get("status") != "ok":
+        raise HTTPException(503, "The disposable gateway returned an invalid order_triage response.")
+    orders = result.get("orders") or []
+    if not any(
+        order["id"] == 7 and order["status"] == "delivered"
+        and order["items"] == ["BassBuds TWS", "USB-C Ethernet Hub"]
+        for order in orders
+    ):
+        raise HTTPException(503, "The disposable gateway seed is missing Mira's delivered D07 basket.")
+    return {"status": "ready"}
 
 
 @app.post("/api/test/e2e/reset")

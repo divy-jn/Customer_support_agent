@@ -1,0 +1,183 @@
+"use client";
+
+import { useState } from "react";
+
+const chipClass = "rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 text-sm hover:border-indigo-500 disabled:opacity-50";
+
+function Chip({ children, onClick, disabled }) {
+  return (
+    <button type="button" className={chipClass} onClick={onClick} disabled={disabled}>
+      {children}
+    </button>
+  );
+}
+
+function AffectedLines({ lines, send, disabled }) {
+  const [quantities, setQuantities] = useState({});
+  const selected = lines.filter((line) => quantities[line.id] !== undefined);
+  const valid = selected.length > 0 && selected.every((line) => {
+    const quantity = quantities[line.id];
+    return Number.isInteger(quantity) && quantity >= 1 && quantity <= line.quantity;
+  });
+  return (
+    <fieldset disabled={disabled} className="space-y-3">
+      <legend className="mb-2 font-semibold">Select affected items and quantities</legend>
+      {lines.map((line) => (
+        <div key={line.id} className="flex flex-wrap items-center gap-3 text-sm">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={quantities[line.id] !== undefined}
+              onChange={(event) => {
+                const checked = event.target.checked;
+                setQuantities((previous) => ({ ...previous, [line.id]: checked ? 1 : undefined }));
+              }}
+            />
+            {line.name} (line {line.line_number}, {line.quantity} purchased)
+          </label>
+          {quantities[line.id] !== undefined && (
+            <label className="flex items-center gap-2">
+              Quantity
+              <input
+                type="number"
+                aria-label={`Quantity for ${line.name}, line ${line.line_number}`}
+                className={`${chipClass} w-24`}
+                min="1"
+                max={line.quantity}
+                step="1"
+                value={quantities[line.id] || ""}
+                onChange={(event) => {
+                  const quantity = Number(event.target.value);
+                  setQuantities((previous) => ({ ...previous, [line.id]: quantity }));
+                }}
+              />
+            </label>
+          )}
+        </div>
+      ))}
+      {lines.length === 0 && <p>No purchased items are recorded for this order.</p>}
+      <Chip disabled={!valid} onClick={() => send({
+        kind: "select_lines",
+        lines: selected.map((line) => ({ line_id: line.id, quantity: quantities[line.id] })),
+      })}>Continue</Chip>
+    </fieldset>
+  );
+}
+
+function MissingContents({ state, send, disabled }) {
+  const [choices, setChoices] = useState({});
+  const complete = state.selected_lines.every((line) => choices[line.line_id] !== undefined);
+  const single = state.selected_lines.length === 1;
+
+  return (
+    <div className="space-y-3">
+      <h4 className="font-semibold">What is missing?</h4>
+      {state.selected_lines.map((selected) => {
+        const line = state.lines.find((item) => item.id === selected.line_id);
+        const options = [
+          { value: null, label: "Missing purchased item" },
+          ...Array.from(new Set(line?.accessories || [])).map((name) => ({ value: name, label: name })),
+        ];
+        return (
+          <fieldset key={selected.line_id} disabled={disabled}>
+            <legend className="mb-2 text-sm">{selected.name} (quantity {selected.quantity})</legend>
+            <div className="flex flex-wrap gap-2">
+              {options.map(({ value, label }) => single ? (
+                <Chip key={JSON.stringify(value)} onClick={() => send({
+                  kind: "select_accessories", lines: [{ line_id: selected.line_id, accessory: value }],
+                })}>{label}</Chip>
+              ) : (
+                <label key={JSON.stringify(value)} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name={`missing-${selected.line_id}`}
+                    checked={choices[selected.line_id] === value}
+                    onChange={() => setChoices((previous) => ({ ...previous, [selected.line_id]: value }))}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        );
+      })}
+      {!single && (
+        <Chip disabled={disabled || !complete} onClick={() => send({
+          kind: "select_accessories",
+          lines: state.selected_lines.map((line) => ({ line_id: line.line_id, accessory: choices[line.line_id] })),
+        })}>Review summary</Chip>
+      )}
+    </div>
+  );
+}
+
+export default function OrderTriage({ reply, send, disabled, closeOrders }) {
+  const { state, orders, message, status } = reply || {};
+  if (!state && !orders && !message) return null;
+
+  return (
+    <section aria-label="Order help" className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] p-4 text-[var(--text-primary)]">
+      {message && <p role={status === "ok" ? "status" : "alert"} className="text-sm">{message}</p>}
+      {orders ? (
+        <>
+          <h4 className="font-semibold">Choose an order</h4>
+          {orders.length === 0 && <p className="text-sm">No orders were found in your history.</p>}
+          <div className="flex flex-wrap gap-2">
+            {orders.map((order) => (
+              <Chip key={order.id} disabled={disabled} onClick={() => send({
+                kind: "select_order", order_id: order.id, order_status: order.status,
+              })}>
+                <span className="block font-medium">Order #{order.id} · {order.status}</span>
+                {order.items.length > 0 && <span className="block">{order.items.join(", ")}</span>}
+              </Chip>
+            ))}
+            {state && (
+              <button type="button" className="px-2 text-sm underline" onClick={closeOrders}>
+                Back to current claim
+              </button>
+            )}
+          </div>
+        </>
+      ) : state && (
+        <>
+          <p className="text-sm">Order #{state.order.id} · {state.order.status}</p>
+          {state.step === "issue" && (
+            <>
+              <h4 className="font-semibold">What do you need help with?</h4>
+              <div className="flex flex-wrap gap-2">
+                {state.issues.map((issue) => (
+                  <Chip key={issue.id} disabled={disabled} onClick={() => send({
+                    kind: "select_issue", issue: issue.id,
+                  })}>{issue.label}</Chip>
+                ))}
+              </div>
+            </>
+          )}
+          {state.step === "lines" && (
+            <AffectedLines key={state.revision} lines={state.lines} send={send} disabled={disabled} />
+          )}
+          {state.step === "accessories" && (
+            <MissingContents key={state.revision} state={state} send={send} disabled={disabled} />
+          )}
+          {state.step === "review" && (
+            <>
+              <h4 className="font-semibold">Claim summary</h4>
+              <p className="text-sm">{state.issue_label}</p>
+              {state.selected_lines.length > 0 && (
+                <ul className="list-disc space-y-1 pl-5 text-sm">
+                  {state.selected_lines.map((line) => (
+                    <li key={line.line_id}>
+                      {line.name} · Quantity {line.quantity}
+                      {line.accessory === null ? " · Missing purchased item" :
+                        line.accessory && ` · Missing ${line.accessory}`}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

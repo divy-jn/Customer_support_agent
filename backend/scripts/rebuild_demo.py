@@ -11,6 +11,7 @@ Usage (from backend/):
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -44,6 +45,8 @@ ALLOWED_SAFE_QUERY_PARAMS = {
 
 # Ordered strictly from dependents to referenced parents so drops succeed without CASCADE.
 APP_TABLES = (
+    "order_triage_requests",
+    "order_triage_claims",
     "pending_handoffs",
     "escalation_events",
     "session_escalation_state",
@@ -60,6 +63,8 @@ APP_TABLES = (
 )
 
 APP_FUNCTIONS = (
+    "public.order_triage(bigint, text, uuid, bigint, jsonb)",
+    "public.order_triage_issue_options(text)",
     "public.get_pending_handoff(bigint, uuid)",
     "public.complete_pending_handoff(bigint, uuid)",
     "public.enforce_tickets_closed_at()",
@@ -412,6 +417,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Drop and rebuild application-owned objects in DEMO_DATABASE_URL.",
     )
+    mode.add_argument(
+        "--add-order-triage",
+        action="store_true",
+        help="Install order triage on the local seeded demo without rebuilding or reseeding it.",
+    )
     parser.add_argument(
         "--confirm",
         type=str,
@@ -442,6 +452,21 @@ def main(argv: list[str] | None = None) -> int:
                 f"Rebuild OK: host={info['host']} port={port_display} "
                 f"database={info['database']} rebuilt_tables={len(info['rebuilt_tables'])}/{len(APP_TABLES)}"
             )
+            return 0
+        if args.add_order_triage:
+            raw_url = get_demo_database_url()
+            target = validate_demo_database_url(raw_url)
+            schema = DEFAULT_SCHEMA_PATH.read_text(encoding="utf-8")
+            migration = schema.split("-- BEGIN ORDER TRIAGE", 1)[1].split("\n", 1)[1]
+            migration, end_marker, _ = migration.partition("-- END ORDER TRIAGE")
+            if not end_marker:
+                raise RuntimeError("Missing end of order triage schema.")
+            with closing(_connect_validated_target(target, raw_url=raw_url)) as conn, conn:
+                with conn.cursor() as cur:
+                    _verify_open_database(cur, target.database)
+                    cur.execute(migration)
+                    cur.execute("NOTIFY pgrst, 'reload schema'")
+            print("Order triage schema installed on the local demo.")
             return 0
     except UnsafeTargetError as exc:
         print(f"ERROR: {redact_connection_text(str(exc), raw_url=get_demo_database_url())}", file=sys.stderr)
