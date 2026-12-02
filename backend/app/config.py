@@ -215,7 +215,14 @@ class Settings(BaseSettings):
         if self.app_environment in {"staging", "production"} and self.debug_mode:
             raise ValueError("DEBUG_MODE must be false when APP_ENVIRONMENT is staging or production")
 
-        if self.app_environment == "production" and not (self.database_password or self.database_dsn):
+        requires_direct_postgres = self.reconciliation_enabled or (
+            self.outbox_worker_enabled and self.outbox_worker_mode != "disabled"
+        )
+        if (
+            self.app_environment == "production"
+            and requires_direct_postgres
+            and not (self.database_password or self.database_dsn)
+        ):
             raise ValueError("DATABASE_PASSWORD must be configured when APP_ENVIRONMENT=production unless DATABASE_URL is supplied")
 
         if self.llm_provider == "vertex" and "llm_model" not in self.model_fields_set:

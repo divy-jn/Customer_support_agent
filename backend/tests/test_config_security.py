@@ -116,6 +116,22 @@ def test_production_requires_database_password_for_durable_workers():
         )
 
 
+def test_production_accepts_https_only_supabase_when_direct_workers_are_disabled():
+    settings = _settings(
+        APP_ENVIRONMENT="production",
+        DEBUG_MODE=False,
+        JWT_SECRET="unit-test-strong-secret-with-32-plus-characters",
+        APPROVAL_SIGNING_SECRET="unit-test-dedicated-approval-secret-long-enough",
+        SUPPORT_TEAM_EMAIL="support@support-operations.company",
+        DATABASE_PASSWORD="",
+        DATABASE_URL="",
+        OUTBOX_WORKER_ENABLED=False,
+        RECONCILIATION_ENABLED=False,
+    )
+    assert settings.app_environment == "production"
+    assert not settings.database_dsn
+
+
 def test_production_accepts_explicit_strong_secrets_and_database_password():
     settings = _settings(
         APP_ENVIRONMENT="production",
