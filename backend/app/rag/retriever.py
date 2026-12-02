@@ -52,7 +52,8 @@ def retrieve(query: str, top_k: int = 5) -> list[dict]:
     results = index.query(
         vector=query_vector,
         top_k=top_k,
-        include_metadata=True
+        include_metadata=True,
+        namespace=settings.pinecone_namespace,
     )
 
     retrieved = []

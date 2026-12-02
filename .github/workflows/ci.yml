@@ -76,8 +76,8 @@ jobs:
                       ON CONFLICT (id) DO NOTHING
                   """)
                   cur.execute("""
-                      INSERT INTO public.products (id, name, category, price, stock, description)
-                      VALUES (1, 'CI Test Product', 'general', 100.00, 10, 'Fixture product')
+                      INSERT INTO public.products (id, sku, name, category, price, stock, warranty_months, in_box_accessories, description)
+                      VALUES (1, 'CI-PROD-01', 'CI Test Product', 'electronics', 100.00, 10, 12, ARRAY['Manual'], 'Fixture product. 1-year warranty.')
                       ON CONFLICT (id) DO NOTHING
                   """)
                   cur.execute("""

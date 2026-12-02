@@ -165,16 +165,16 @@ def ensure_test_postgres_baseline():
                     ON CONFLICT (id) DO NOTHING;
                 """)
                 cur.execute("""
-                    INSERT INTO products (id, name, category, price, stock, description) VALUES
-                        (1, 'Test Product', 'General', 100.00, 50, 'Standard test product')
+                    INSERT INTO products (id, sku, name, category, price, stock, warranty_months, in_box_accessories, description) VALUES
+                        (1, 'TEST-01', 'Test Product', 'electronics', 100.00, 50, 12, ARRAY['Power Adapter'], 'Standard test product. 1-year warranty.')
                     ON CONFLICT (id) DO NOTHING;
                 """)
                 cur.execute("""
-                    INSERT INTO orders (id, customer_id, product_id, status, tracking_number) VALUES
-                        (888, 1, 1, 'cancelled', 'TRK-888'),
-                        (999, 1, 1, 'active', 'TRK-999'),
-                        (1001, 1, 1, 'active', 'TRK-1001'),
-                        (4004, 1, 1, 'delivered', 'TRK-4004')
+                    INSERT INTO orders (id, customer_id, product_id, order_date, status, tracking_number, processing_started_at, shipped_at, delivered_at) VALUES
+                        (888, 1, 1, NOW() - INTERVAL '5 days', 'cancelled', 'TRK-888', NULL, NULL, NULL),
+                        (999, 1, 1, NOW() - INTERVAL '1 hour', 'active', 'TRK-999', NULL, NULL, NULL),
+                        (1001, 1, 1, NOW() - INTERVAL '1 hour', 'active', 'TRK-1001', NULL, NULL, NULL),
+                        (4004, 1, 1, NOW() - INTERVAL '4 days', 'delivered', 'TRK-4004', NOW() - INTERVAL '3 days', NOW() - INTERVAL '2 days', NOW() - INTERVAL '1 day')
                     ON CONFLICT (id) DO NOTHING;
                 """)
                 cur.execute("""

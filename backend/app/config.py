@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     # --- Pinecone ---
     pinecone_api_key: str = Field(default="", alias="PINECONE_API_KEY")
     pinecone_index_name: str = Field(default="knowledge-base", alias="PINECONE_INDEX_NAME")
+    pinecone_namespace: str = Field(default="", alias="PINECONE_NAMESPACE")
 
     # --- Security & Auth ---
     admin_api_key: str = Field(default="", alias="ADMIN_API_KEY")

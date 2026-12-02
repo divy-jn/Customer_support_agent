@@ -7,11 +7,22 @@ in a Pinecone index.
 
 Usage:
     cd backend
+    python -m scripts.ingest_knowledge --dry-run
     python -m scripts.ingest_knowledge
+
+The dry run only builds the local manifest. For a demo upload, explicitly select
+the isolated index with PINECONE_INDEX_NAME. After all chunks are verified, set
+PINECONE_NAMESPACE on the reader to the printed revision and restart it. To roll
+back, restore the reader's previous namespace. An unset reader uses the existing
+default namespace.
 """
 
+import argparse
+import hashlib
+import json
 import os
 import sys
+import time
 
 from pinecone import Pinecone
 
@@ -78,8 +89,8 @@ def split_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVE
     return bounded
 
 
-def ingest():
-    """Main ingestion function."""
+def ingest(dry_run=False):
+    """Publish immutable chunks. Readers select the verified namespace via configuration."""
     kb_dir = settings.knowledge_base_path
     md_files = sorted(path for path in kb_dir.glob("*.md") if path.is_file())
 
@@ -95,6 +106,8 @@ def ingest():
             content = f.read()
 
         chunks = split_text(content)
+        if not chunks:
+            raise FileNotFoundError(f"No ingestible content in {filename}")
         print(f"\n📄 {filename}: {len(chunks)} chunks")
 
         for i, chunk in enumerate(chunks):
@@ -119,6 +132,12 @@ def ingest():
     if not all_records:
         raise FileNotFoundError(f"No ingestible markdown documents in {kb_dir}")
 
+    manifest = json.dumps([EMBEDDING_MODEL, all_records], ensure_ascii=False, sort_keys=True)
+    namespace = "demo-retail-" + hashlib.sha256(manifest.encode("utf-8")).hexdigest()[:24]
+    print(f"Manifest: {namespace}; {len(md_files)} documents, {total_chunks} chunks")
+    if dry_run:
+        return namespace
+
     pc = Pinecone(api_key=settings.pinecone_api_key)
     index = pc.Index(settings.pinecone_index_name)
 
@@ -139,23 +158,37 @@ def ingest():
         
         # Upsert
         vectors = []
-        for record, embed_data in zip(batch, embedding_response):
+        for record, embed_data in zip(batch, embedding_response, strict=True):
             vectors.append({
                 "id": record["id"],
                 "values": embed_data.values,
                 "metadata": record["metadata"]
             })
             
-        index.upsert(vectors=vectors)
+        index.upsert(vectors=vectors, namespace=namespace)
         print(f"   ✅ Upserted batch {i} to {end}")
 
+    for offset in range(0, total_chunks, batch_size):
+        batch = all_records[offset:offset + batch_size]
+        ids = [r["id"] for r in batch]
+        for attempt in range(8):
+            stored = index.fetch(ids=ids, namespace=namespace).vectors
+            if all(r["id"] in stored and stored[r["id"]].metadata == r["metadata"] for r in batch):
+                break
+            if attempt == 7:
+                raise RuntimeError(f"Incomplete knowledge namespace: {namespace}")
+            time.sleep(2)
+    print(f"Verified. Select PINECONE_NAMESPACE={namespace} to use this revision.")
     print(f"\n{'=' * 50}")
     print(f"🎉 KNOWLEDGE BASE INGESTION COMPLETE!")
     print(f"   Documents processed: {len(md_files)}")
     print(f"   Total chunks:       {total_chunks}")
     print(f"   Embedding model:    {EMBEDDING_MODEL}")
     print(f"{'=' * 50}")
+    return namespace
 
 
 if __name__ == "__main__":
-    ingest()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true")
+    ingest(dry_run=parser.parse_args().dry_run)
