@@ -31,7 +31,7 @@ from app.websocket.chat_handler import handle_customer_ws, handle_agent_ws
 from app.persistence.transcript import transcript_persistence
 
 from app.logger import setup_logger, set_trace_id
-from app.dependencies import verify_agent_ws_token
+from app.dependencies import verify_agent_ws_token, verify_customer_ws_token
 
 # ──────────────────────────────────────────────
 #  Logging
@@ -251,7 +251,7 @@ app.include_router(auth_router, prefix="/api", tags=["auth"])
 app.include_router(api_router, prefix="/api/v1", tags=["api"])
 
 
-from app.dependencies import verify_agent_ws_token, verify_customer_ws_token  #review: duplicate import — verify_agent_ws_token already imported on line 26
+
 
 # ──────────────────────────────────────────────
 #  WebSocket Endpoints

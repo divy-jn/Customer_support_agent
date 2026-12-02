@@ -47,7 +47,6 @@ htmlcov/
 out/
 build/
 dataset/strova_multi_turn_customer_support.csv
-dataset/strova_multi_turn_customer_support.csv
 *.sqlite
 *.sqlite3
 *.db

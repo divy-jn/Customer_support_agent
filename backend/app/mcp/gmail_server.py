@@ -46,9 +46,11 @@ def send_email(to: str, subject: str, body: str, is_html: bool = True) -> str:
 
         message = EmailMessage()
         
-        # #review: Setting add_alternative without an initial set_content (plain text fallback)
-        # creates an HTML-only MIME part which may trip strict spam filters.
         if is_html:
+            import re
+            plain_text = re.sub(r'<[^>]+>', ' ', body)
+            plain_text = re.sub(r'\s+', ' ', plain_text).strip()
+            message.set_content(plain_text or subject)
             message.add_alternative(body, subtype="html")
         else:
             message.set_content(body)
@@ -65,6 +67,8 @@ def send_email(to: str, subject: str, body: str, is_html: bool = True) -> str:
             server.login(settings.gmail_address, settings.gmail_app_password)
             server.send_message(message)
 
+        if test_recipient:
+            return f"Email successfully sent to {to} (redirected to test recipient {test_recipient})."
         return f"Email successfully sent to {to}."
     
     except Exception as e:

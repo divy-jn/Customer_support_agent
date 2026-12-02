@@ -13,7 +13,7 @@ from html import escape
 import logging
 import urllib.request
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.config import settings
 
@@ -218,7 +218,7 @@ def send_system_alert_email(
     </p>
     {details_html}
     <p style="color:#606078;font-size:12px;margin-top:16px;">
-      Timestamp: {datetime.utcnow().isoformat()}Z  <!--#review: datetime.utcnow() is deprecated in Python 3.12+, use datetime.now(timezone.utc)-->
+      Timestamp: {datetime.now(timezone.utc).isoformat()}
     </p>
     """
     html = _base_template(f"System Alert — {alert_type.upper()}", body)

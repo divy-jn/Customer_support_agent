@@ -1,6 +1,7 @@
 """Authentication & authorization dependency functions for FastAPI routes/websockets."""
 
 from fastapi import Depends, HTTPException, status, Header, Query, WebSocket, WebSocketException
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from hmac import compare_digest
 from typing import Optional
 import jwt
@@ -115,7 +116,7 @@ async def verify_agent_ws_token(
 
     raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid Agent Secret")
 
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials  #review: import at mid-file — consider moving to top
+
 
 security = HTTPBearer()  # extracts Bearer token from Authorization header
 

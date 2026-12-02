@@ -3,9 +3,9 @@ Pydantic schemas for API request/response validation.
 """
 
 from pydantic import BaseModel, Field, model_validator
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 
 # ──────────────────────────────────────────────
@@ -84,7 +84,7 @@ class ChatMessage(BaseModel):
     """A single message in the chat."""
     role: str            # "customer" or "agent" or "system"
     content: str
-    timestamp: datetime | None = None  #review: timestamp is optional but should always be set
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class ChatRequest(BaseModel):
@@ -295,7 +295,7 @@ class EscalationLifecycleStatus(str, Enum):
     ACTIVE = "ACTIVE"
     RELEASED = "RELEASED"
 
-from typing import TypedDict  #review: imported mid-file — move to top with other imports
+
 
 class TargetAgentState(TypedDict):
     # Identity

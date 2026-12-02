@@ -26,9 +26,7 @@ mcp = FastMCP(
     instructions="MCP server for reading and searching knowledge base documents.",
 )
 
-KB_DIR = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "knowledge_base")
-)
+KB_DIR = str(settings.knowledge_base_path)
 
 
 @mcp.tool()
@@ -56,12 +54,15 @@ def read_document(filename: str) -> str:
     Args:
         filename: The filename of the document (e.g., 'return_policy.md').
     """
-    # #review: filepath should be resolved with os.path.abspath/realpath before checking startswith
-    # to prevent path traversal with relative '../' segments.
-    resolved_path = os.path.abspath(os.path.join(KB_DIR, filename))
-    if not resolved_path.startswith(KB_DIR):
+    kb_real_dir = os.path.realpath(KB_DIR)
+    resolved_path = os.path.realpath(os.path.join(kb_real_dir, filename))
+    try:
+        if os.path.commonpath([kb_real_dir, resolved_path]) != kb_real_dir:
+            return "Error: Access denied. Cannot read files outside the knowledge base directory."
+    except ValueError:
         return "Error: Access denied. Cannot read files outside the knowledge base directory."
-    if not os.path.exists(resolved_path):
+
+    if not os.path.exists(resolved_path) or not os.path.isfile(resolved_path):
         return f"Error: Document '{filename}' not found. Use list_documents() to see available files."
 
     with open(resolved_path, "r", encoding="utf-8") as f:
@@ -94,7 +95,12 @@ def search_documents(keyword: str) -> str:
     if not matches:
         return f"No matches found for '{keyword}' in any knowledge base document."
 
-    return str(matches[:20])  # Limit to 20 results
+    results = list(matches[:20])
+    if len(matches) > 20:
+        results.append({
+            "notice": f"Results truncated: showing first 20 of {len(matches)} matches. Refine keyword for more specific results."
+        })
+    return str(results)
 
 
 if __name__ == "__main__":

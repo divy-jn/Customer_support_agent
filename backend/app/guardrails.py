@@ -254,10 +254,18 @@ def _check_hallucination(response: str, context: str) -> list[str]:
     # Numbers in response but not in context could be hallucinated
     suspicious_numbers = response_numbers - context_numbers
     # Filter out common non-suspicious numbers (single digits, years, etc.)
-    suspicious_numbers = {
-        n for n in suspicious_numbers
-        if len(n) > 1 and not (1900 <= int(re.sub(r'%', '', n).split('.')[0]) <= 2030 if re.sub(r'%', '', n).split('.')[0].isdigit() else False)
-    }  #review: complex inline logic — may throw on non-numeric strings despite guard
+    filtered_numbers = set()
+    for n in suspicious_numbers:
+        if len(n) <= 1:
+            continue
+        try:
+            val_str = re.sub(r'%', '', n).split('.')[0]
+            if val_str.isdigit() and 1900 <= int(val_str) <= 2030:
+                continue
+        except (ValueError, IndexError):
+            pass
+        filtered_numbers.add(n)
+    suspicious_numbers = filtered_numbers
 
     if len(suspicious_numbers) > 2:
         flags.append(f"potential_hallucination:ungrounded_numbers:{','.join(list(suspicious_numbers)[:5])}")

@@ -1036,7 +1036,7 @@ def get_system_info() -> dict:
     from app.llm_factory import resolve_model
 
     return {
-        "app_version": "1.0.0",
+        "app_version": "2.0.0",
         "python_version": platform.python_version(),
         "platform": platform.platform(),
         "llm_provider": settings.llm_provider,
@@ -1073,7 +1073,13 @@ def list_knowledge_base_docs() -> list[dict]:
 
 def get_knowledge_base_doc(filename: str) -> str | None:
     """Read a knowledge base document's content."""
-    kb_path = settings.knowledge_base_path / filename
-    if kb_path.exists() and kb_path.suffix == ".md":
-        return kb_path.read_text(encoding="utf-8")
+    from pathlib import Path
+    base_dir = settings.knowledge_base_path.resolve()
+    doc_path = (base_dir / filename).resolve()
+    try:
+        doc_path.relative_to(base_dir)
+    except ValueError:
+        return None
+    if doc_path.is_file() and doc_path.suffix == ".md":
+        return doc_path.read_text(encoding="utf-8")
     return None

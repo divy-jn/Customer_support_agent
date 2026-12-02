@@ -198,18 +198,22 @@ def update_ticket(
 
 @mcp.tool()
 @staff_only
-def track_order(order_id: int) -> str:
+def track_order(order_id: int, customer_id: int | None = None) -> str:
     """
     Track the current status and delivery information of an order.
 
     Args:
         order_id: The numeric ID of the order.
+        customer_id: Optional numeric ID of the customer for ownership verification.
     """
     try:
         response = supabase.table("orders").select("*, products(name, category, price), customers(name)").eq("id", order_id).execute()
         
         if not response.data:
             return json.dumps({"error": f"Order #{order_id} not found"})
+
+        if customer_id is not None and response.data[0].get("customer_id") != customer_id:
+            return json.dumps({"error": f"Order #{order_id} not found or does not belong to you"})
             
         return json.dumps(response.data[0], indent=2)
     except Exception as e:
@@ -218,22 +222,23 @@ def track_order(order_id: int) -> str:
 
 @mcp.tool()
 @staff_only
-def cancel_order(order_id: int, client_request_id: str | None = None) -> str:
+def cancel_order(order_id: int, client_request_id: str | None = None, customer_id: int | None = None) -> str:
     """
     Cancel an active order. Only orders with status 'active' can be cancelled.
 
     Args:
         order_id: The numeric ID of the order to cancel.
+        customer_id: Optional numeric ID of the customer for ownership verification.
     """
     from app import tools
 
     if not client_request_id or not client_request_id.strip():
         return json.dumps({"error": "client_request_id is required for mutating operations"})
-    return tools.cancel_order(order_id, client_request_id=client_request_id)
+    return tools.cancel_order(order_id, client_request_id=client_request_id, customer_id=customer_id)
 
 
 @mcp.tool()
-def process_refund(order_id: int) -> str:
+def process_refund(order_id: int, customer_id: int | None = None) -> str:
     """Report that the order refund requires payment specialist review."""
     return json.dumps({"error": "Refund processing is unavailable; payment specialist review required"})
 

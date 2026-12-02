@@ -55,7 +55,7 @@ async def handle_general_request(state: dict[str, Any]) -> dict[str, Any]:
         rag_options["context"] = f"--- Source: {document.name} (Approved policy) ---\n{policy}"
 
     result = await rag_agent.generate_response(
-        message=state["message"],
+        message=msg,
         conversation_history=state.get("conversation_history", []),
         **rag_options,
     )

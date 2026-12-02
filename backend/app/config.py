@@ -52,12 +52,13 @@ class Settings(BaseSettings):
 
     # --- MCP Servers ---
     mcp_db_port: int = 8001
-    mcp_fs_port: int = 8002
+    mcp_fs_port: int = 8004
     mcp_web_port: int = 8003
+    mcp_gmail_port: int = 8005
 
     # --- FastAPI ---
     api_host: str = Field(default="0.0.0.0", alias="API_HOST")
-    api_port: int = Field(default=8002, alias="API_PORT")  #review: conflicts with mcp_fs_port=8002 above
+    api_port: int = Field(default=8002, alias="API_PORT")
 
     # --- CORS ---
     cors_origins: str = Field(

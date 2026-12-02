@@ -40,6 +40,10 @@ from app.tools import (
 from app.models import TicketCreate, TicketUpdate, TicketResponse, TicketStatus
 from app.persistence.session import session_store
 from app.email_service import send_ticket_created_email, send_resolution_email
+from app.logger import get_recent_logs
+from app.middleware.tracking import get_aggregate_metrics
+from app.websocket.connection import get_connection_metrics
+from app.llm_factory import MODEL_CHOICES, SETTINGS_FILE, resolve_model
 
 router = APIRouter()
 auth_router = APIRouter()
@@ -216,14 +220,13 @@ def update_existing_ticket(
 @router.get("/orders/{order_id}/track")
 def track_order_status(order_id: int, authenticated_customer_id: int = Depends(verify_customer_token)):
     """Track the status of a specific order."""
-    result = track_order(order_id)
+    result = track_order(order_id, customer_id=authenticated_customer_id)
     data = json.loads(result)
     if "error" in data:
-        raise HTTPException(status_code=404, detail=data["error"])
-        
-    # Enforce ownership
-    if data.get("customer_id") != authenticated_customer_id:
-        raise HTTPException(status_code=403, detail="Not authorized to track this order")
+        err = data["error"]
+        if "belong to you" in err:
+            raise HTTPException(status_code=403, detail="Not authorized to track this order")
+        raise HTTPException(status_code=404, detail=err)
         
     return data
 
@@ -407,23 +410,17 @@ def admin_get_logs(level: str = None, search: str = None, limit: int = 100, _: b
     return {"logs": logs, "total": len(logs)}
 
 
-from app.middleware.tracking import get_aggregate_metrics
-
 @router.get("/admin/metrics")
 async def admin_get_metrics(_: bool = Depends(verify_operator_access)):
     """Get aggregate LLM, tool, and guardrail metrics for the admin dashboard."""
     return get_aggregate_metrics()
 
 
-from app.websocket.connection import get_connection_metrics
-
 @router.get("/admin/connections")
 async def admin_get_connection_metrics(_: bool = Depends(verify_operator_access)):
     """Get WebSocket connection metrics."""
     return get_connection_metrics()
 
-from pydantic import BaseModel, Field
-from app.llm_factory import MODEL_CHOICES, SETTINGS_FILE, resolve_model
 
 class LLMSettingsUpdate(BaseModel):
     model_config = {"str_strip_whitespace": True}
