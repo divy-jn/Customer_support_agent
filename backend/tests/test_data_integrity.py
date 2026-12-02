@@ -19,7 +19,8 @@ class TestGeneratorInvariants:
     def test_tracking_number_uniqueness(self, dataset):
         """Verify tracking number is a unique domain identifier."""
         orders = dataset["orders"]
-        tracking_numbers = [o["tracking_number"] for o in orders]
+        tracking_numbers = [o["tracking_number"] for o in orders if o["tracking_number"] is not None]
+        assert all(bool(o["tracking_number"]) == bool(o["shipped_at"]) for o in orders)
         assert len(tracking_numbers) == len(set(tracking_numbers)), "Tracking numbers must be unique"
         
     def test_order_status_validity(self, dataset):

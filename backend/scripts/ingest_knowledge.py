@@ -7,12 +7,23 @@ in a Pinecone index.
 
 Usage:
     cd backend
+    python -m scripts.ingest_knowledge --dry-run
     python -m scripts.ingest_knowledge
+
+The dry run only builds the local manifest. For a demo upload, explicitly select
+the isolated index with PINECONE_INDEX_NAME. After all chunks are verified, set
+PINECONE_NAMESPACE on the reader to the printed revision and restart it. To roll
+back, restore the reader's previous namespace. An unset reader uses the existing
+default namespace.
 """
 
 import codecs
+import argparse
+import hashlib
+import json
 import os
 import sys
+import time
 
 from pinecone import Pinecone
 
@@ -24,8 +35,8 @@ from app.config import settings
 # ──────────────────────────────────────────────
 EMBEDDING_MODEL = "llama-text-embed-v2"
 CHUNK_SIZE = 500          # characters per chunk
-CHUNK_OVERLAP = 100       # overlap between chunks
 BATCH_SIZE = 50
+CHUNK_OVERLAP = 100       # overlap between chunks
 
 
 def split_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
@@ -104,7 +115,7 @@ def iter_file_chunks(path, byte_limit: int):
         yield chunk
 
 
-def ingest():
+def ingest(dry_run=False):
     """Embed and upsert one bounded batch at a time."""
     kb_dir = settings.knowledge_base_path
     md_files = sorted(path for path in kb_dir.glob("*.md") if path.is_file())
@@ -113,12 +124,22 @@ def ingest():
         if path.stat().st_size > byte_limit:
             raise ValueError(f"{path.name} exceeds MAX_KB_FILE_BYTES ({byte_limit} bytes)")
 
+    manifest = hashlib.sha256(f"{EMBEDDING_MODEL}:{CHUNK_SIZE}:{CHUNK_OVERLAP}:stream-v1".encode())
+    for path in md_files:
+        with path.open("rb") as reader:
+            digest = hashlib.file_digest(reader, "sha256").hexdigest()
+        manifest.update(json.dumps([path.name, digest]).encode())
+    namespace = "demo-retail-" + manifest.hexdigest()[:24]
     pc = index = None
     total_chunks = 0
     batch = []
 
     def flush():
         nonlocal pc, index, total_chunks
+        if dry_run:
+            total_chunks += len(batch)
+            batch.clear()
+            return
         if pc is None:
             pc = Pinecone(api_key=settings.pinecone_api_key)
             index = pc.Index(settings.pinecone_index_name)
@@ -130,13 +151,23 @@ def ingest():
         index.upsert(vectors=[
             {"id": entry["id"], "values": embedding.values, "metadata": entry["metadata"]}
             for entry, embedding in zip(batch, embeddings, strict=True)
-        ])
+        ], namespace=namespace)
+        ids = [entry["id"] for entry in batch]
+        for attempt in range(8):
+            stored = index.fetch(ids=ids, namespace=namespace).vectors
+            if all(e["id"] in stored and stored[e["id"]].metadata == e["metadata"] for e in batch):
+                break
+            if attempt == 7:
+                raise RuntimeError(f"Incomplete knowledge namespace: {namespace}")
+            time.sleep(2)
         total_chunks += len(batch)
         batch.clear()
 
     for path in md_files:
         # Count this file without retaining its chunks, preserving vector metadata.
         count = sum(1 for _ in iter_file_chunks(path, byte_limit))
+        if not count:
+            raise FileNotFoundError(f"No ingestible content in {path.name}")
         for i, chunk in enumerate(iter_file_chunks(path, byte_limit)):
             batch.append({
                 "id": f"{path.name}__chunk_{i:03d}",
@@ -156,8 +187,11 @@ def ingest():
         flush()
     if not total_chunks:
         raise FileNotFoundError(f"No ingestible markdown documents in {kb_dir}")
-    print(f"Ingested {total_chunks} knowledge base chunks.")
+    print(f"{namespace}: {total_chunks} chunks; dry_run={dry_run}")
+    return namespace
 
 
 if __name__ == "__main__":
-    ingest()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true")
+    ingest(dry_run=parser.parse_args().dry_run)

@@ -18,6 +18,7 @@ class TicketStatus(str, Enum):
     PENDING_CUSTOMER = "pending_customer"
     ESCALATED = "escalated"
     CLOSED = "closed"
+    CLOSED_INACTIVITY = "closed_inactivity"
 
 
 class TicketPriority(str, Enum):

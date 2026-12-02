@@ -110,8 +110,11 @@ def test_ingestion_flushes_before_reading_next_file(monkeypatch, tmp_path):
 
     pinecone = Mock()
     pinecone.inference.embed.side_effect = lambda **kwargs: [SimpleNamespace(values=[0.5]) for _ in kwargs["inputs"]]
-    def upsert(*, vectors):
+    stored = {}
+    def upsert(*, vectors, namespace):
+        stored.update({v['id']: SimpleNamespace(metadata=v['metadata']) for v in vectors})
         calls.append(("upsert", len(vectors)))
+    pinecone.Index.return_value.fetch.return_value = SimpleNamespace(vectors=stored)
     pinecone.Index.return_value.upsert.side_effect = upsert
     monkeypatch.setattr(ingest_knowledge, "Pinecone", lambda **_: pinecone)
     monkeypatch.setattr(ingest_knowledge, "iter_file_chunks", track)

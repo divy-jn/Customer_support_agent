@@ -1,113 +1,131 @@
-# Product Catalog
+# Retail catalog
 
-## Smartphones & Tablets
+Prices are catalog prices in INR. Support uses the purchase-time price and quantity on the customer's order.
 
-### ProPhone X14
-- **Price**: $899.99
-- **Category**: Smartphones
-- **Description**: Flagship smartphone with 6.7" AMOLED display, 128GB storage, 48MP triple camera system, 5G connectivity, and all-day battery life. Available in Midnight Black, Silver, and Ocean Blue.
-- **Key Features**: Face unlock, wireless charging, IP68 water resistance, 5G support.
+**EL01 — ProPhone X14** (electronics). INR 74,999. Warranty: 12 months. Box contents with product: USB-C cable, SIM tool.
 
-### ProPhone X14 Lite
-- **Price**: $599.99
-- **Category**: Smartphones
-- **Description**: Mid-range smartphone with 6.4" LCD display, 64GB storage, 12MP dual camera, 4G LTE, and fast charging support.
+**EL02 — ProPhone X14 Lite** (electronics). INR 42,999. Warranty: 12 months. Box contents with product: USB-C cable, SIM tool.
 
-### ProTab 12
-- **Price**: $499.99
-- **Category**: Tablets
-- **Description**: 12.4" tablet with stylus support, 256GB storage, ideal for productivity and entertainment. Compatible with keyboard accessories.
+**EL03 — BudgetPhone A5** (electronics). INR 12,999. Warranty: 12 months. Box contents with product: USB-C cable, SIM tool.
 
----
+**EL04 — PixelPro 9** (electronics). INR 62,999. Warranty: 12 months. Box contents with product: USB-C cable, SIM tool.
 
-## Laptops & Computers
+**EL05 — UltraBook Pro 15** (electronics). INR 89,999. Warranty: 24 months. Box contents with product: Power adapter.
 
-### UltraBook Pro 15
-- **Price**: $1,299.99
-- **Category**: Laptops
-- **Description**: 15.6" IPS display, Intel i7 processor, 16GB RAM, 512GB SSD, dedicated graphics card. Designed for professionals and creators.
+**EL06 — UltraBook Air 13** (electronics). INR 64,999. Warranty: 24 months. Box contents with product: Power adapter.
 
-### UltraBook Air 13
-- **Price**: $899.99
-- **Category**: Laptops
-- **Description**: Ultra-thin 13.3" laptop, Intel i5, 8GB RAM, 256GB SSD. Perfect for students and everyday use. 12-hour battery life.
+**EL07 — GamerBook X17** (electronics). INR 124,999. Warranty: 24 months. Box contents with product: Power adapter.
 
-### WorkStation Z9
-- **Price**: $2,499.99
-- **Category**: Desktops
-- **Description**: High-performance desktop with Intel Xeon processor, 64GB ECC RAM, 2TB SSD, NVIDIA RTX graphics. Built for 3D rendering, video editing, and data science workloads.
+**EL08 — WorkBook 14** (electronics). INR 47,999. Warranty: 24 months. Box contents with product: Power adapter.
 
----
+**EL09 — ProTab 12** (electronics). INR 39,999. Warranty: 12 months. Box contents with product: USB-C cable.
 
-## Smart Home Devices
+**EL10 — StudyTab 10** (electronics). INR 18,999. Warranty: 12 months. Box contents with product: USB-C cable.
 
-### SmartHub 3.0
-- **Price**: $129.99
-- **Category**: Smart Home
-- **Description**: Central smart home hub with voice assistant, compatible with 500+ smart home devices. Supports Wi-Fi, Zigbee, and Bluetooth protocols.
+**EL11 — SketchTab 11** (electronics). INR 32,999. Warranty: 12 months. Box contents with product: USB-C cable.
 
-### SmartCam Pro
-- **Price**: $79.99
-- **Category**: Smart Home
-- **Description**: 1080p indoor/outdoor security camera with night vision, motion detection, two-way audio, and cloud storage (30 days free).
+**EL12 — MiniTab 8** (electronics). INR 12,999. Warranty: 12 months. Box contents with product: USB-C cable.
 
-### SmartThermo E2
-- **Price**: $199.99
-- **Category**: Smart Home
-- **Description**: Learning thermostat that adapts to your schedule. Saves up to 25% on energy bills. Compatible with all major HVAC systems.
+**EL13 — SmartHub 3.0** (electronics). INR 9,999. Warranty: 12 months. Box contents with product: Power adapter.
 
----
+**EL14 — SmartCam Pro** (electronics). INR 5,999. Warranty: 12 months. Box contents with product: Power adapter.
 
-## Audio Equipment
+**EL15 — MeshRouter AX** (electronics). INR 7,499. Warranty: 12 months. Box contents with product: Power adapter.
 
-### SoundWave Pro Headphones
-- **Price**: $249.99
-- **Category**: Audio
-- **Description**: Over-ear wireless headphones with active noise cancellation, 40-hour battery life, and Hi-Res Audio certification. USB-C fast charging.
+**EL16 — SmartThermo E2** (electronics). INR 14,999. Warranty: 12 months. Box contents with product: Power adapter.
 
-### SoundBar X500
-- **Price**: $349.99
-- **Category**: Audio
-- **Description**: 5.1 channel soundbar with wireless subwoofer. Dolby Atmos support, HDMI eARC, and Bluetooth 5.3.
+**AP01 — AirPure 360** (appliances). INR 18,999. Warranty: 24 months. Box contents with product: Filter cartridge.
 
----
+**AP02 — AirPure Compact** (appliances). INR 8,999. Warranty: 24 months. Box contents with product: Filter cartridge.
 
-## Gaming
+**AP03 — AirPure Max** (appliances). INR 25,999. Warranty: 24 months. Box contents with product: Filter cartridge.
 
-### GameConsole Elite
-- **Price**: $499.99
-- **Category**: Gaming
-- **Description**: Next-gen gaming console with 4K/120fps support, 1TB SSD, backward compatibility, and online multiplayer subscription included for 3 months.
+**AP04 — AirPure Quiet** (appliances). INR 15,999. Warranty: 24 months. Box contents with product: Filter cartridge.
 
-### ProController V2
-- **Price**: $69.99
-- **Category**: Gaming Accessories
-- **Description**: Wireless gaming controller with haptic feedback, adaptive triggers, and 20-hour battery life. Compatible with GameConsole Elite and PC.
+**AP05 — RoboClean X1** (appliances). INR 34,999. Warranty: 24 months. Box contents with product: Dock, Side brush.
 
----
+**AP06 — RoboClean Mini** (appliances). INR 18,999. Warranty: 24 months. Box contents with product: Dock, Side brush.
 
-## Wearables
+**AP07 — RoboClean Mop** (appliances). INR 29,999. Warranty: 24 months. Box contents with product: Dock, Side brush.
 
-### FitBand Ultra
-- **Price**: $149.99
-- **Category**: Wearables
-- **Description**: Advanced fitness tracker with heart rate monitoring, SpO2, GPS, sleep tracking, and 7-day battery life. Water-resistant to 50 meters.
+**AP08 — RoboClean Plus** (appliances). INR 38,999. Warranty: 24 months. Box contents with product: Dock, Side brush.
 
-### SmartWatch Series 5
-- **Price**: $399.99
-- **Category**: Wearables
-- **Description**: Premium smartwatch with AMOLED always-on display, ECG monitoring, blood oxygen sensor, NFC payments, and 100+ workout modes.
+**AP09 — SmartCooker Pro** (appliances). INR 6,999. Warranty: 24 months. Box contents with product: Inner bowl, Rice spoon.
 
----
+**AP10 — RiceChef Mini** (appliances). INR 2,499. Warranty: 24 months. Box contents with product: Inner bowl, Rice spoon.
 
-## Home Appliances
+**AP11 — RiceChef Family** (appliances). INR 4,499. Warranty: 24 months. Box contents with product: Inner bowl, Rice spoon.
 
-### RoboClean X1
-- **Price**: $549.99
-- **Category**: Home Appliances
-- **Description**: Robot vacuum and mop combo with LiDAR navigation, 5000Pa suction, auto-emptying dock, and app control. Handles carpets and hard floors.
+**AP12 — SteamPot Duo** (appliances). INR 5,999. Warranty: 24 months. Box contents with product: Inner bowl, Rice spoon.
 
-### AirPure 360
-- **Price**: $299.99
-- **Category**: Home Appliances
-- **Description**: HEPA air purifier for rooms up to 1000 sq ft. Removes 99.97% of airborne particles. Real-time air quality display and auto mode.
+**AP13 — QuickBoil 1L** (appliances). INR 1,499. Warranty: 24 months. Box contents with product: Power base.
+
+**AP14 — QuickBoil 1.5L** (appliances). INR 1,999. Warranty: 24 months. Box contents with product: Power base.
+
+**AP15 — TeaKettle Glass** (appliances). INR 2,499. Warranty: 24 months. Box contents with product: Power base.
+
+**AP16 — TravelKettle Mini** (appliances). INR 999. Warranty: 24 months. Box contents with product: Power base.
+
+**AW01 — BassBuds TWS** (audio_wearables). INR 3,499. Warranty: 12 months. Box contents with product: Charging case, Ear tips.
+
+**AW02 — BassBuds Pro ANC** (audio_wearables). INR 7,999. Warranty: 12 months. Box contents with product: Charging case, Ear tips.
+
+**AW03 — AirPodsport Lite** (audio_wearables). INR 2,999. Warranty: 12 months. Box contents with product: Charging case, Ear tips.
+
+**AW04 — PulseBuds Mini** (audio_wearables). INR 1,999. Warranty: 12 months. Box contents with product: Charging case, Ear tips.
+
+**AW05 — SoundWave Pro Headphones** (audio_wearables). INR 19,999. Warranty: 12 months. Box contents with product: Audio cable.
+
+**AW06 — SoundWave Lite** (audio_wearables). INR 4,499. Warranty: 12 months. Box contents with product: Audio cable.
+
+**AW07 — StudioWave Wired** (audio_wearables). INR 5,499. Warranty: 12 months. Box contents with product: Audio cable.
+
+**AW08 — BeatTrack Wireless** (audio_wearables). INR 9,999. Warranty: 12 months. Box contents with product: Audio cable.
+
+**AW09 — SmartWatch Series 5** (audio_wearables). INR 29,999. Warranty: 12 months. Box contents with product: Charging cable.
+
+**AW10 — FitBand Ultra** (audio_wearables). INR 3,499. Warranty: 12 months. Box contents with product: Charging cable.
+
+**AW11 — StepBand Lite** (audio_wearables). INR 1,999. Warranty: 12 months. Box contents with product: Charging cable.
+
+**AW12 — ActiveWatch GPS** (audio_wearables). INR 9,999. Warranty: 12 months. Box contents with product: Charging cable.
+
+**AW13 — SoundBar X500** (audio_wearables). INR 24,999. Warranty: 12 months. Box contents with product: Power cable.
+
+**AW14 — SoundBar Mini** (audio_wearables). INR 9,999. Warranty: 12 months. Box contents with product: Power cable.
+
+**AW15 — RoomBeat Stereo** (audio_wearables). INR 7,499. Warranty: 12 months. Box contents with product: Power cable.
+
+**AW16 — PartyBeat Go** (audio_wearables). INR 4,499. Warranty: 12 months. Box contents with product: Power cable.
+
+**AC01 — USB-C Hub Pro 7-in-1** (accessories). INR 2,999. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC02 — USB-C VGA Adapter** (accessories). INR 799. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC03 — USB-C Ethernet Hub** (accessories). INR 1,299. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC04 — HDMI Travel Hub** (accessories). INR 1,699. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC05 — LaptopStand Ergo** (accessories). INR 1,999. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC06 — DeskStand Fold** (accessories). INR 999. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC07 — TabletStand Flex** (accessories). INR 799. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC08 — MonitorStand Wide** (accessories). INR 2,499. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC09 — Wireless Charger Pad** (accessories). INR 1,299. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC10 — Travel Charger 30W** (accessories). INR 799. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC11 — Desk Charger 65W** (accessories). INR 1,999. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC12 — Car Charger Duo** (accessories). INR 649. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC13 — FlexCable USB-C 1m** (accessories). INR 399. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC14 — FlexCable USB-C 2m** (accessories). INR 599. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC15 — ViewCable HDMI** (accessories). INR 799. Warranty: 6 months. Box contents with product: No separate accessories.
+
+**AC16 — LinkCable USB-A** (accessories). INR 299. Warranty: 6 months. Box contents with product: No separate accessories.

@@ -1,0 +1,44 @@
+{
+  "version": "demo-retail-v1",
+  "cancellation": {"order_status": "active", "requires_unshipped": true},
+  "address_edit": {"order_status": "active", "requires_unprocessed": true, "requires_unshipped": true},
+  "photo_claim_types": ["delivery_damage", "wrong_item", "missing_contents"],
+  "accepted_purchase_proof": ["owned_order_number", "invoice", "packing_slip"],
+  "delivery_dispute_outcomes": ["investigation", "customer_received"],
+  "resolution_requires_customer_confirmation": true,
+  "refund_destinations": ["original_payment_method", "optional_store_credit"],
+  "address_edit_minutes_exclusive": 60,
+  "photo_claim_hours_inclusive": 48,
+  "return_days_inclusive": {
+    "electronics": 15,
+    "appliances": 15,
+    "audio_wearables": 15,
+    "accessories": 30
+  },
+  "warranty_months": {
+    "electronics": 12,
+    "laptop": 24,
+    "appliances": 24,
+    "audio_wearables": 12,
+    "accessories": 6
+  },
+  "refund_business_days": {
+    "UPI": [
+      2,
+      3
+    ],
+    "Card": [
+      5,
+      7
+    ],
+    "Net Banking": [
+      5,
+      7
+    ],
+    "Wallet": [
+      1,
+      2
+    ]
+  },
+  "credit_calendar_months": 12
+}
