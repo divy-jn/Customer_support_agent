@@ -1655,5 +1655,35 @@ REVOKE EXECUTE ON FUNCTION public.load_claim_assessment(bigint, uuid) FROM PUBLI
 GRANT EXECUTE ON FUNCTION public.load_claim_assessment(bigint, uuid) TO service_role;
 -- END ORDER TRIAGE
 
+-- BEGIN CLAIM PHOTOS (also applied independently by rebuild_demo --add-claim-photos)
+CREATE TABLE IF NOT EXISTS public.claim_photo_receipts (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    claim_id uuid NOT NULL REFERENCES public.order_triage_claims(id) ON DELETE CASCADE,
+    evidence_step text NOT NULL CHECK (evidence_step = 'evidence_required'),
+    request_id uuid NOT NULL,
+    content_digest bytea NOT NULL CHECK (octet_length(content_digest) = 32),
+    attempt integer NOT NULL CHECK (attempt > 0),
+    photo_count smallint NOT NULL CHECK (photo_count BETWEEN 1 AND 4),
+    received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (claim_id, evidence_step, request_id),
+    UNIQUE (claim_id, evidence_step, attempt)
+);
+
+CREATE TABLE IF NOT EXISTS public.claim_photo_objects (
+    object_key uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    receipt_id uuid NOT NULL REFERENCES public.claim_photo_receipts(id) ON DELETE CASCADE,
+    position smallint NOT NULL CHECK (position BETWEEN 1 AND 4),
+    image_format text NOT NULL CHECK (image_format IN ('JPEG', 'PNG')),
+    original bytea NOT NULL CHECK (octet_length(original) BETWEEN 1 AND 5242880),
+    UNIQUE (receipt_id, position)
+);
+
+-- Access goes through the backend's direct database connection.
+ALTER TABLE public.claim_photo_receipts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.claim_photo_objects ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.claim_photo_receipts, public.claim_photo_objects
+    FROM PUBLIC, anon, authenticated, service_role;
+-- END CLAIM PHOTOS
+
 -- Force PostgREST to reload schema cache so changes are immediately visible
 NOTIFY pgrst, 'reload schema';

@@ -45,6 +45,8 @@ ALLOWED_SAFE_QUERY_PARAMS = {
 
 # Ordered strictly from dependents to referenced parents so drops succeed without CASCADE.
 APP_TABLES = (
+    "claim_photo_objects",
+    "claim_photo_receipts",
     "order_triage_requests",
     "order_triage_claims",
     "pending_handoffs",
@@ -423,6 +425,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Install order triage on the local seeded demo without rebuilding or reseeding it.",
     )
+    mode.add_argument(
+        "--add-claim-photos",
+        action="store_true",
+        help="Install photo evidence storage on the local demo without rebuilding or reseeding it.",
+    )
     parser.add_argument(
         "--confirm",
         type=str,
@@ -454,20 +461,22 @@ def main(argv: list[str] | None = None) -> int:
                 f"database={info['database']} rebuilt_tables={len(info['rebuilt_tables'])}/{len(APP_TABLES)}"
             )
             return 0
-        if args.add_order_triage:
+        if args.add_order_triage or args.add_claim_photos:
             raw_url = get_demo_database_url()
             target = validate_demo_database_url(raw_url)
+            section = "ORDER TRIAGE" if args.add_order_triage else "CLAIM PHOTOS"
             schema = DEFAULT_SCHEMA_PATH.read_text(encoding="utf-8")
-            migration = schema.split("-- BEGIN ORDER TRIAGE", 1)[1].split("\n", 1)[1]
-            migration, end_marker, _ = migration.partition("-- END ORDER TRIAGE")
-            if not end_marker:
-                raise RuntimeError("Missing end of order triage schema.")
+            _, start_marker, migration = schema.partition(f"-- BEGIN {section}")
+            migration = migration.partition("\n")[2]
+            migration, end_marker, _ = migration.partition(f"-- END {section}")
+            if not start_marker or not end_marker:
+                raise RuntimeError(f"Missing {section.lower()} schema section.")
             with closing(_connect_validated_target(target, raw_url=raw_url)) as conn, conn:
                 with conn.cursor() as cur:
                     _verify_open_database(cur, target.database)
                     cur.execute(migration)
                     cur.execute("NOTIFY pgrst, 'reload schema'")
-            print("Order triage schema installed on the local demo.")
+            print(f"{section.capitalize()} schema installed on the local demo.")
             return 0
     except UnsafeTargetError as exc:
         print(f"ERROR: {redact_connection_text(str(exc), raw_url=get_demo_database_url())}", file=sys.stderr)

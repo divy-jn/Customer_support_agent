@@ -1,0 +1,187 @@
+"use client";
+
+import { useEffect, useId, useRef, useState } from "react";
+import { API_BASE } from "../lib/api";
+import { getPortalToken } from "../lib/supabase-auth";
+
+const MiB = 1024 ** 2;
+const acceptedTypes = ["image/jpeg", "image/png"];
+const buttonClass = "rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 text-sm hover:border-indigo-500 disabled:opacity-50";
+const pickerClass = `${buttonClass} inline-block cursor-pointer peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-indigo-500 peer-disabled:opacity-50`;
+
+function selectionError(files) {
+  if (files.length > 4) return "Choose up to 4 photos.";
+  if (files.some((file) => !file.size)) return "Remove any empty files.";
+  if (files.some((file) => !acceptedTypes.includes(file.type) && (file.type || !/\.(jpe?g|png)$/i.test(file.name)))) {
+    return "Choose JPEG or PNG photos.";
+  }
+  if (files.some((file) => file.size > 5 * MiB)) return "Each photo must be 5 MiB or smaller.";
+  if (files.reduce((sum, file) => sum + file.size, 0) > 12 * MiB) return "The photos must total 12 MiB or less.";
+  return "";
+}
+
+function isReceipt(body) {
+  return body?.status === "photos_received" && typeof body.receipt_id === "string" && Boolean(body.receipt_id);
+}
+
+async function readReceipt(url, token, signal, requestKey) {
+  const headers = { Authorization: `Bearer ${token}` };
+  if (requestKey) headers["Idempotency-Key"] = requestKey;
+  const response = await fetch(url, {
+    headers,
+    cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+  });
+  if (!response.ok) return null;
+  const body = await response.json();
+  return isReceipt(body) ? body : null;
+}
+
+export default function ClaimPhotoUpload({ claimId, token, eligible }) {
+  const [open, setOpen] = useState(false);
+  const [selection, setSelection] = useState({ files: [], key: null });
+  const [receipt, setReceipt] = useState(null);
+  const [checking, setChecking] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+  const [uncertain, setUncertain] = useState(false);
+  const lifecycle = useRef(null);
+  const inFlight = useRef(false);
+  const panelId = useId();
+  const inputId = useId();
+  const limitsId = useId();
+  const errorId = useId();
+  const url = `${API_BASE}/api/v1/claims/${encodeURIComponent(claimId)}/photos`;
+  const { files, key } = selection;
+  const invalid = selectionError(files);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    lifecycle.current = controller;
+    const current = () => !controller.signal.aborted && getPortalToken("customer") === token;
+    readReceipt(url, token, controller.signal).then((restored) => {
+      if (restored && current()) setReceipt(restored);
+    }).catch(() => {}).finally(() => {
+      if (current()) setChecking(false);
+    });
+    return () => controller.abort();
+  }, [url, token]);
+
+  function changeSelection(nextFiles) {
+    if (inFlight.current) return;
+    setSelection({ files: nextFiles, key: nextFiles.length ? crypto.randomUUID() : null });
+    setError("");
+    setUncertain(false);
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    const signal = lifecycle.current?.signal;
+    if (!eligible || checking || receipt || inFlight.current || !key || invalid ||
+        !signal || signal.aborted || getPortalToken("customer") !== token) return;
+    inFlight.current = true;
+    setUploading(true);
+    setError("");
+    setUncertain(false);
+    const current = () => !signal.aborted && getPortalToken("customer") === token;
+    const findReceipt = () => readReceipt(url, token, signal, key).catch(() => null);
+
+    try {
+      if (uncertain) {
+        const restored = await findReceipt();
+        if (!current()) return;
+        if (restored) {
+          setReceipt(restored);
+          return;
+        }
+      }
+      const form = new FormData();
+      files.forEach((file) => form.append("photos", file));
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Idempotency-Key": key },
+        body: form,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
+      });
+      const body = await response.json().catch(() => null);
+      if (!current()) return;
+      if (response.ok && isReceipt(body)) {
+        setReceipt(body);
+        return;
+      }
+      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+        const message = typeof body?.detail === "string" ? body.detail : body?.detail?.message;
+        setError(message || "Could not submit these photos. Check your selection and try again.");
+        return;
+      }
+      throw new Error("The upload response did not confirm receipt.");
+    } catch {
+      if (!current()) return;
+      const restored = await findReceipt();
+      if (!current()) return;
+      if (restored) {
+        setReceipt(restored);
+      } else {
+        setUncertain(true);
+        setError("We couldn’t confirm the upload. Retry the same photos to check for a receipt or finish sending them.");
+      }
+    } finally {
+      inFlight.current = false;
+      if (current()) setUploading(false);
+    }
+  }
+
+  if (!eligible && !receipt) return null;
+
+  return (
+    <div className="space-y-3">
+      {!receipt && (
+        <>
+          <button type="button" className={buttonClass} aria-expanded={open} aria-controls={panelId}
+            disabled={uploading} onClick={() => setOpen(!open)}>
+            Upload photos
+          </button>
+          <form id={panelId} hidden={!open} onSubmit={submit} className="space-y-3 text-sm">
+            <p id={limitsId}>Choose 1–4 still JPEG or PNG photos, up to 5 MiB each and 12 MiB total.</p>
+            <input id={inputId} type="file" name="photos" multiple
+              accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+              className="peer sr-only"
+              aria-describedby={invalid || error ? `${limitsId} ${errorId}` : limitsId}
+              aria-invalid={invalid ? true : undefined}
+              disabled={uploading}
+              onChange={(event) => {
+                const picked = Array.from(event.currentTarget.files || []);
+                if (picked.length) changeSelection(picked);
+                event.currentTarget.value = "";
+              }}
+            />
+            <label htmlFor={inputId} className={pickerClass}>
+              Choose photos
+            </label>
+            {files.length > 0 && (
+              <ul aria-label="Selected photos" className="space-y-1">
+                {files.map((file, index) => (
+                  <li key={`${key}-${index}`} className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 break-all">{file.name}</span>
+                    <button type="button" className="shrink-0 rounded px-2 py-2 underline disabled:opacity-50"
+                      aria-label={`Remove ${file.name}`} disabled={uploading}
+                      onClick={() => changeSelection(files.filter((_, position) => position !== index))}>
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {(invalid || error) && <p id={errorId} role="alert">{invalid || error}</p>}
+            <button type="submit" className={`${buttonClass} block`} disabled={!key || Boolean(invalid) || uploading || checking}>
+              {uncertain ? "Retry photos" : "Submit photos"}
+            </button>
+          </form>
+        </>
+      )}
+      <p role="status" className="text-sm font-semibold">
+        {receipt ? "Photos received" : uploading ? "Uploading…" : ""}
+      </p>
+    </div>
+  );
+}

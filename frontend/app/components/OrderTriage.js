@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import ClaimPhotoUpload from "./ClaimPhotoUpload";
 
 const chipClass = "rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 text-sm hover:border-indigo-500 disabled:opacity-50";
 const nextStepLabels = {
@@ -117,8 +118,13 @@ function MissingContents({ state, send, disabled }) {
   );
 }
 
-export default function OrderTriage({ reply, send, disabled, closeOrders }) {
+export default function OrderTriage({ reply, customerToken, send, disabled, closeOrders }) {
   const { state, orders, message, status, assessment } = reply || {};
+  const activeAssessment = assessment?.claim_id === state?.claim_id ? assessment : null;
+  const photoEligible = activeAssessment?.next_step === "evidence_required";
+  const missingProducts = photoEligible && state.issue === "missing_contents"
+    ? [...new Set(state.selected_lines.map((line) => line.name))].join(", ")
+    : "";
   if (!state && !orders && !message) return null;
 
   return (
@@ -183,11 +189,20 @@ export default function OrderTriage({ reply, send, disabled, closeOrders }) {
               <Chip disabled={disabled} onClick={() => send({
                 kind: "assess_claim", claim_id: state.claim_id,
               })}>Check next step</Chip>
-              {assessment?.claim_id === state.claim_id && (
+              {activeAssessment && (
                 <div role="status" className="space-y-1 text-sm">
-                  <h5 className="font-semibold">{nextStepLabels[assessment.next_step]}</h5>
-                  <p>{assessment.message}</p>
+                  <h5 className="font-semibold">{nextStepLabels[activeAssessment.next_step]}</h5>
+                  {missingProducts ? (
+                    <p>
+                      Please take a photo of the {missingProducts} packaging and the contents you still have.
+                      If the packing slip is unavailable, you can use your order number as proof of purchase.
+                    </p>
+                  ) : <p>{activeAssessment.message}</p>}
                 </div>
+              )}
+              {customerToken && (
+                <ClaimPhotoUpload key={state.claim_id} claimId={state.claim_id}
+                  token={customerToken} eligible={photoEligible} />
               )}
             </>
           )}

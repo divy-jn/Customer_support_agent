@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     database_password: str = Field(default="", alias="DATABASE_PASSWORD")
     database_dsn: str = Field(default="", alias="DATABASE_URL", repr=False)
 
+    # --- Claim evidence ---
+    claim_photo_max_attempts: int = Field(default=3, gt=0, alias="CLAIM_PHOTO_MAX_ATTEMPTS")
+
     # --- LLM ---
     llm_provider: Literal["bedrock", "vertex"] = Field(default="bedrock", alias="LLM_PROVIDER")
     aws_region: str = Field(default="us-east-1", alias="AWS_REGION")

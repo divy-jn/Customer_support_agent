@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, useSyncExternalStore } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useToast } from "./components/Toast";
@@ -8,7 +8,10 @@ import ApprovalCard from "./components/ApprovalCard";
 import OrderTriage from "./components/OrderTriage";
 import { API_BASE, WS_BASE } from "./lib/api";
 import { closeTranscriptSocket, humanReplyFromEvent, mergeHumanReply, mergeTranscript } from "./lib/transcript.mjs";
-import { getPortalToken, signIn, signOut, signOutIfCurrent } from "./lib/supabase-auth";
+import { getPortalToken, signIn, signOut, signOutIfCurrent, subscribeToAuth } from "./lib/supabase-auth";
+
+const getCustomerToken = () => getPortalToken("customer");
+const getServerCustomerToken = () => null;
 
 export default function CustomerChatPage() {
   const [messages, setMessages] = useState([]);
@@ -21,6 +24,8 @@ export default function CustomerChatPage() {
   const [chatMode, setChatMode] = useState("ai"); // "ai" or "human"
   const typingTimeoutRef = useRef(null);
   const [orderHelp, setOrderHelp] = useState(null);
+  const customerToken = useSyncExternalStore(subscribeToAuth, getCustomerToken, getServerCustomerToken);
+  const activeOrderHelp = orderHelp?.ownerToken === customerToken ? orderHelp : null;
   const [orderHelpPending, setOrderHelpPending] = useState(false);
   const orderHelpInFlight = useRef(false);
 
@@ -112,7 +117,9 @@ export default function CustomerChatPage() {
       if (data.type === "system") {
         if (data.session_id) setSessionId(data.session_id);
         if (data.mode) setChatMode(data.mode);
-        if (Array.isArray(data.history)) setOrderHelp(data.order_triage || null);
+        if (Array.isArray(data.history)) {
+          setOrderHelp(data.order_triage ? { ...data.order_triage, ownerToken: token } : null);
+        }
         
         // Load history on reconnect, retaining a reply received before the snapshot.
         const earlyReplies = repliesBeforeHistory || [];
@@ -145,8 +152,9 @@ export default function CustomerChatPage() {
         orderHelpInFlight.current = false;
         setOrderHelpPending(false);
         setOrderHelp((previous) => {
-          if (data.state && data.state.revision < (previous?.state?.revision ?? 0)) return previous;
-          return { ...previous, ...data };
+          const current = previous?.ownerToken === token ? previous : null;
+          if (data.state && data.state.revision < (current?.state?.revision ?? 0)) return current;
+          return { ...current, ...data, ownerToken: token };
         });
         setAutoScroll(true);
       } else if (data.type === "mode_change") {
@@ -277,6 +285,9 @@ export default function CustomerChatPage() {
       wsRef.current = null;
       closeTranscriptSocket(socket);
       setIdentifiedCustomer(customer);
+      orderHelpInFlight.current = false;
+      setOrderHelpPending(false);
+      setOrderHelp(null);
       setSessionId(null);
       setMessages([]);
       setCustomerHistory(null);
@@ -409,7 +420,7 @@ export default function CustomerChatPage() {
     socket.send(JSON.stringify({
       type: "order_triage",
       client_request_id: crypto.randomUUID(),
-      revision: orderHelp?.state?.revision ?? 0,
+      revision: activeOrderHelp?.state?.revision ?? 0,
       action,
     }));
     orderHelpInFlight.current = true;
@@ -738,7 +749,8 @@ export default function CustomerChatPage() {
             )}
 
             <OrderTriage
-              reply={orderHelp}
+              reply={activeOrderHelp}
+              customerToken={customerToken}
               send={sendOrderHelp}
               disabled={!isConnected || orderHelpPending}
               closeOrders={() => setOrderHelp((reply) => ({ ...reply, orders: null }))}

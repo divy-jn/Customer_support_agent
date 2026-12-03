@@ -18,6 +18,7 @@ import logging
 import os
 import sys
 import uuid
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -33,6 +34,7 @@ backend_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_root))
 
 from app.config import settings
+from scripts.rebuild_demo import _connect_validated_target, validate_demo_database_url
 
 # Force test configuration
 settings.debug_mode = True
@@ -448,13 +450,36 @@ def order_triage_prerequisite():
     return {"status": "ready"}
 
 
+@app.get("/api/test/e2e/claim-photo-receipts/{claim_id}")
+def claim_photo_receipt_count(claim_id: uuid.UUID):
+    """Check committed receipts on the disposable browser-test database."""
+    if demo_gateway is None:
+        raise HTTPException(503, "Configure the disposable demo gateway first.")
+    try:
+        target = validate_demo_database_url(settings.database_dsn)
+        with closing(_connect_validated_target(target)) as conn:
+            conn.set_session(readonly=True)
+            with conn.cursor() as cur:
+                cur.execute("SELECT count(*) FROM public.claim_photo_receipts WHERE claim_id = %s", (str(claim_id),))
+                count, = cur.fetchone()
+    except Exception as exc:
+        raise HTTPException(
+            503, "Set DATABASE_URL to the loopback intellisupport_demo database with the claim photo schema.",
+        ) from exc
+    return {"count": count}
+
+
+
 @app.post("/api/test/e2e/reset")
-async def test_reset(reset_approval_budget: bool = False):
+async def test_reset(reset_approval_budget: bool = False, reset_order_help_budget: bool = False):
     """Reset session store and mutation counters."""
-    if reset_approval_budget:
-        # Both approval projects sign in as the fixture customer with ID 1.
+    if reset_approval_budget or reset_order_help_budget:
         with rate_limiter._LOCAL_LOCK:
-            rate_limiter._LOCAL_EVENTS.pop("customer:1", None)
+            if reset_approval_budget:
+                rate_limiter._LOCAL_EVENTS.pop("customer:1", None)
+            if reset_order_help_budget:
+                for customer_id in (3, 8):  # Mira and Ravi in the seeded demo.
+                    rate_limiter._LOCAL_EVENTS.pop(f"customer:{customer_id}", None)
     session_store.clear()
     state_tracker["refund_calls"].clear()
     state_tracker["cancellation_calls"].clear()
