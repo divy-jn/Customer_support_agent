@@ -14,6 +14,7 @@ import psycopg2
 import pytest
 
 from app import claim_photo_vision as vision, llm_factory
+from app.claim_photo_export import prepare_photo_jpeg
 from app.config import settings
 from scripts.rebuild_demo import DEFAULT_SCHEMA_PATH, main as rebuild_main, validate_demo_database_url
 from scripts.seed_database import run_seed
@@ -229,7 +230,7 @@ def test_bedrock_converse_adapter_sends_one_ordered_private_request(monkeypatch,
     exif = Image.Exif()
     exif[ExifTags.Base.Software] = "Do not forward this metadata"
     photos = tuple(
-        vision.VisionPhoto(index, vision._vision_jpeg(_image_data(inverted=bool(index % 2), exif=exif)))
+        vision.VisionPhoto(index, prepare_photo_jpeg(_image_data(inverted=bool(index % 2), exif=exif)))
         for index in (1, 2)
     )
     provider = vision.BedrockVision("amazon.nova-pro-v1:0")

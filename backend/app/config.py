@@ -5,7 +5,7 @@ import os
 import re
 from typing import Literal
 from pydantic_settings import BaseSettings
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pathlib import Path
 from urllib.parse import quote
 
@@ -26,6 +26,19 @@ class Settings(BaseSettings):
 
     # --- Claim evidence ---
     claim_photo_max_attempts: int = Field(default=3, gt=0, alias="CLAIM_PHOTO_MAX_ATTEMPTS")
+
+    claim_authenticity_provider: Literal["local", "external"] = Field(
+        default="local", alias="CLAIM_AUTHENTICITY_PROVIDER",
+    )
+    claim_authenticity_external_url: str = Field(default="", alias="CLAIM_AUTHENTICITY_EXTERNAL_URL", repr=False)
+    claim_authenticity_external_name: str = Field(default="", alias="CLAIM_AUTHENTICITY_EXTERNAL_NAME")
+    claim_authenticity_external_version: str = Field(default="", alias="CLAIM_AUTHENTICITY_EXTERNAL_VERSION")
+    claim_authenticity_external_token: SecretStr = Field(
+        default=SecretStr(""), alias="CLAIM_AUTHENTICITY_EXTERNAL_TOKEN", repr=False,
+    )
+    claim_authenticity_external_timeout_seconds: float = Field(
+        default=15, gt=0, le=45, alias="CLAIM_AUTHENTICITY_EXTERNAL_TIMEOUT_SECONDS",
+    )
 
     # --- LLM ---
     llm_provider: Literal["bedrock", "vertex"] = Field(default="bedrock", alias="LLM_PROVIDER")

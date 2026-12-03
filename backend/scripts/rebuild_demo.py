@@ -45,6 +45,7 @@ ALLOWED_SAFE_QUERY_PARAMS = {
 
 # Ordered strictly from dependents to referenced parents so drops succeed without CASCADE.
 APP_TABLES = (
+    "claim_photo_authenticity_checks",
     "claim_photo_vision_checks",
     "claim_photo_matches",
     "claim_photo_analyses",
@@ -443,6 +444,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Install private receipt vision checks on the local demo without rebuilding or reseeding it.",
     )
+    mode.add_argument(
+        "--add-claim-photo-authenticity",
+        action="store_true",
+        help="Install private photo authenticity results on the local demo without rebuilding or reseeding it.",
+    )
     parser.add_argument(
         "--confirm",
         type=str,
@@ -479,6 +485,7 @@ def main(argv: list[str] | None = None) -> int:
             (args.add_claim_photos, "CLAIM PHOTOS"),
             (args.add_claim_photo_verification, "CLAIM PHOTO VERIFICATION"),
             (args.add_claim_photo_vision, "CLAIM PHOTO VISION"),
+            (args.add_claim_photo_authenticity, "CLAIM PHOTO AUTHENTICITY"),
         )
         if section := next((name for enabled, name in sections if enabled), None):
             raw_url = get_demo_database_url()

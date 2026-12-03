@@ -1766,5 +1766,33 @@ ALTER TABLE public.claim_photo_vision_checks ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.claim_photo_vision_checks FROM PUBLIC, anon, authenticated, service_role;
 -- END CLAIM PHOTO VISION
 
+-- BEGIN CLAIM PHOTO AUTHENTICITY (also applied by rebuild_demo --add-claim-photo-authenticity)
+CREATE TABLE IF NOT EXISTS public.claim_photo_authenticity_checks (
+    object_key uuid NOT NULL REFERENCES public.claim_photo_objects(object_key) ON DELETE CASCADE,
+    detector text NOT NULL CHECK (length(btrim(detector)) BETWEEN 1 AND 96),
+    detector_version text NOT NULL CHECK (length(btrim(detector_version)) BETWEEN 1 AND 96),
+    status text NOT NULL CHECK (status IN ('processing', 'complete', 'retryable')),
+    attempted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    lease_token uuid,
+    lease_expires_at timestamptz,
+    completed_at timestamptz,
+    findings jsonb CHECK (jsonb_typeof(findings) = 'object'),
+    PRIMARY KEY (object_key, detector, detector_version),
+    CHECK (
+        (status = 'processing' AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL
+            AND completed_at IS NULL AND findings IS NULL)
+        OR
+        (status = 'complete' AND lease_token IS NULL AND lease_expires_at IS NULL
+            AND completed_at IS NOT NULL AND findings IS NOT NULL)
+        OR
+        (status = 'retryable' AND lease_token IS NULL AND lease_expires_at IS NULL
+            AND completed_at IS NULL AND findings IS NULL)
+    )
+);
+
+ALTER TABLE public.claim_photo_authenticity_checks ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.claim_photo_authenticity_checks FROM PUBLIC, anon, authenticated, service_role;
+-- END CLAIM PHOTO AUTHENTICITY
+
 -- Force PostgREST to reload schema cache so changes are immediately visible
 NOTIFY pgrst, 'reload schema';

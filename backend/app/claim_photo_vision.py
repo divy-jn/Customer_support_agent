@@ -8,7 +8,6 @@ import argparse
 from base64 import b64encode
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, asdict
-from io import BytesIO
 import json
 import logging
 from typing import Annotated, Literal, Protocol
@@ -18,10 +17,10 @@ import psycopg2
 from psycopg2.extras import Json
 from langchain_core.messages import HumanMessage, SystemMessage
 from langsmith import tracing_context
-from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationInfo, field_validator, model_validator
 
-from app.claim_photos import FORMATS, MAX_FILES, MAX_PIXELS
+from app.claim_photo_export import prepare_photo_jpeg
+from app.claim_photos import MAX_FILES
 from app.config import settings
 from app.llm_factory import get_llm
 
@@ -29,8 +28,6 @@ ANALYSIS_VERSION = 1
 MAX_BATCH_SIZE = 25
 LEASE_SECONDS = 120
 PROVIDER_TIMEOUT = 45
-MAX_PHOTO_EDGE = 2400
-MAX_PROVIDER_IMAGE_BYTES = 3_500_000
 MAX_REPLY_CHARS = 4096
 logger = logging.getLogger(__name__)
 
@@ -199,25 +196,6 @@ def _validate_findings(raw: str, photos: tuple[VisionPhoto, ...]) -> VisionFindi
     return VisionFindings.model_validate(data, context={"photo_positions": {photo.position for photo in photos}})
 
 
-def _vision_jpeg(original: bytes) -> bytes:
-    with Image.open(BytesIO(original), formats=FORMATS) as image:
-        if image.width * image.height > MAX_PIXELS or getattr(image, "is_animated", False):
-            raise ValueError("Unsupported image for claim vision.")
-        ImageOps.exif_transpose(image, in_place=True)
-        image.thumbnail((MAX_PHOTO_EDGE, MAX_PHOTO_EDGE), Image.Resampling.LANCZOS)
-        with image.convert("RGBA") as source, Image.new("RGB", image.size, "white") as pixels:
-            with source.getchannel("A") as alpha:
-                pixels.paste(source, mask=alpha)
-            # A new pixel buffer keeps EXIF and GPS out of the request. Keep the best
-            # quality that fits the provider's image budget for unusually detailed photos.
-            for quality in (91, 82, 72):
-                with BytesIO() as output:
-                    pixels.save(output, "JPEG", quality=quality, optimize=True)
-                    if output.tell() <= MAX_PROVIDER_IMAGE_BYTES:
-                        return output.getvalue()
-    raise ValueError("Prepared image exceeds the vision provider's upload budget.")
-
-
 def _load_receipt(cur, receipt_id: str) -> tuple[ClaimFacts, list[tuple[int, memoryview]]]:
     cur.execute(
         """SELECT receipt.photo_count, claim.issue, claim.order_id, jsonb_array_length(claim.selected_lines),
@@ -318,7 +296,7 @@ def run_batch(dsn: str, provider: VisionProvider, batch_size: int = 5) -> BatchR
             try:
                 with conn, conn.cursor() as cur:
                     facts, originals = _load_receipt(cur, receipt_id)
-                photos = tuple(VisionPhoto(position, _vision_jpeg(bytes(original))) for position, original in originals)
+                photos = tuple(VisionPhoto(position, prepare_photo_jpeg(bytes(original))) for position, original in originals)
                 findings = _validate_findings(provider.analyze(facts, photos), photos)
             except Exception as exc:
                 logger.warning("Claim vision check deferred (%s).", type(exc).__name__)
