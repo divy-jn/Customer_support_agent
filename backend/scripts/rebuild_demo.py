@@ -45,6 +45,8 @@ ALLOWED_SAFE_QUERY_PARAMS = {
 
 # Ordered strictly from dependents to referenced parents so drops succeed without CASCADE.
 APP_TABLES = (
+    "claim_photo_matches",
+    "claim_photo_analyses",
     "claim_photo_objects",
     "claim_photo_receipts",
     "order_triage_requests",
@@ -430,6 +432,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Install photo evidence storage on the local demo without rebuilding or reseeding it.",
     )
+    mode.add_argument(
+        "--add-claim-photo-verification",
+        action="store_true",
+        help="Install private photo analysis tables on the local demo without rebuilding or reseeding it.",
+    )
     parser.add_argument(
         "--confirm",
         type=str,
@@ -461,10 +468,14 @@ def main(argv: list[str] | None = None) -> int:
                 f"database={info['database']} rebuilt_tables={len(info['rebuilt_tables'])}/{len(APP_TABLES)}"
             )
             return 0
-        if args.add_order_triage or args.add_claim_photos:
+        sections = (
+            (args.add_order_triage, "ORDER TRIAGE"),
+            (args.add_claim_photos, "CLAIM PHOTOS"),
+            (args.add_claim_photo_verification, "CLAIM PHOTO VERIFICATION"),
+        )
+        if section := next((name for enabled, name in sections if enabled), None):
             raw_url = get_demo_database_url()
             target = validate_demo_database_url(raw_url)
-            section = "ORDER TRIAGE" if args.add_order_triage else "CLAIM PHOTOS"
             schema = DEFAULT_SCHEMA_PATH.read_text(encoding="utf-8")
             _, start_marker, migration = schema.partition(f"-- BEGIN {section}")
             migration = migration.partition("\n")[2]

@@ -1685,5 +1685,56 @@ REVOKE ALL ON public.claim_photo_receipts, public.claim_photo_objects
     FROM PUBLIC, anon, authenticated, service_role;
 -- END CLAIM PHOTOS
 
+-- BEGIN CLAIM PHOTO VERIFICATION (also applied by rebuild_demo --add-claim-photo-verification)
+CREATE TABLE IF NOT EXISTS public.claim_photo_analyses (
+    analysis_version integer NOT NULL CHECK (analysis_version > 0),
+    object_key uuid NOT NULL REFERENCES public.claim_photo_objects(object_key) ON DELETE CASCADE,
+    status text NOT NULL CHECK (status IN ('complete', 'retryable')),
+    attempted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    sha256 bytea CHECK (octet_length(sha256) = 32),
+    dhash bit(64),
+    has_exif boolean,
+    camera_fields text[],
+    software_tags jsonb CHECK (jsonb_typeof(software_tags) = 'object'),
+    capture_local_time timestamp without time zone,
+    capture_offset_minutes smallint CHECK (capture_offset_minutes BETWEEN -840 AND 840),
+    delivery_relation text CHECK (delivery_relation IN ('before_delivery', 'at_delivery', 'after_delivery', 'not_comparable')),
+    PRIMARY KEY (analysis_version, object_key),
+    CHECK (capture_local_time IS NOT NULL OR capture_offset_minutes IS NULL),
+    CHECK (
+        (status = 'complete' AND sha256 IS NOT NULL AND dhash IS NOT NULL
+           AND has_exif IS NOT NULL AND camera_fields IS NOT NULL AND software_tags IS NOT NULL
+           AND delivery_relation IS NOT NULL)
+        OR
+        (status = 'retryable' AND sha256 IS NULL AND dhash IS NULL
+           AND has_exif IS NULL AND camera_fields IS NULL AND software_tags IS NULL
+           AND capture_local_time IS NULL AND capture_offset_minutes IS NULL AND delivery_relation IS NULL)
+    )
+);
+CREATE INDEX IF NOT EXISTS claim_photo_analyses_object_idx ON public.claim_photo_analyses (object_key);
+
+CREATE TABLE IF NOT EXISTS public.claim_photo_matches (
+    analysis_version integer NOT NULL,
+    object_a uuid NOT NULL,
+    object_b uuid NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('exact_reuse', 'visual_similarity')),
+    scope text NOT NULL CHECK (scope IN ('same_claim', 'different_claim_same_order', 'different_order')),
+    hamming_distance smallint NOT NULL CHECK (hamming_distance BETWEEN 0 AND 64),
+    PRIMARY KEY (analysis_version, object_a, object_b),
+    CHECK (object_a < object_b),
+    FOREIGN KEY (analysis_version, object_a)
+        REFERENCES public.claim_photo_analyses(analysis_version, object_key) ON DELETE CASCADE,
+    FOREIGN KEY (analysis_version, object_b)
+        REFERENCES public.claim_photo_analyses(analysis_version, object_key) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS claim_photo_matches_object_b_idx
+    ON public.claim_photo_matches (analysis_version, object_b);
+
+ALTER TABLE public.claim_photo_analyses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.claim_photo_matches ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.claim_photo_analyses, public.claim_photo_matches
+    FROM PUBLIC, anon, authenticated, service_role;
+-- END CLAIM PHOTO VERIFICATION
+
 -- Force PostgREST to reload schema cache so changes are immediately visible
 NOTIFY pgrst, 'reload schema';
