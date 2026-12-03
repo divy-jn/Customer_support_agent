@@ -1736,5 +1736,35 @@ REVOKE ALL ON public.claim_photo_analyses, public.claim_photo_matches
     FROM PUBLIC, anon, authenticated, service_role;
 -- END CLAIM PHOTO VERIFICATION
 
+-- BEGIN CLAIM PHOTO VISION (also applied by rebuild_demo --add-claim-photo-vision)
+CREATE TABLE IF NOT EXISTS public.claim_photo_vision_checks (
+    analysis_version integer NOT NULL CHECK (analysis_version > 0),
+    receipt_id uuid NOT NULL REFERENCES public.claim_photo_receipts(id) ON DELETE CASCADE,
+    model_id text NOT NULL CHECK (length(btrim(model_id)) BETWEEN 1 AND 512),
+    status text NOT NULL CHECK (status IN ('processing', 'complete', 'retryable')),
+    attempted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    lease_token uuid,
+    lease_expires_at timestamptz,
+    completed_at timestamptz,
+    findings jsonb CHECK (jsonb_typeof(findings) = 'object'),
+    PRIMARY KEY (analysis_version, receipt_id),
+    CHECK (
+        (status = 'processing' AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL
+            AND completed_at IS NULL AND findings IS NULL)
+        OR
+        (status = 'complete' AND lease_token IS NULL AND lease_expires_at IS NULL
+            AND completed_at IS NOT NULL AND findings IS NOT NULL)
+        OR
+        (status = 'retryable' AND lease_token IS NULL AND lease_expires_at IS NULL
+            AND completed_at IS NULL AND findings IS NULL)
+    )
+);
+CREATE INDEX IF NOT EXISTS claim_photo_vision_checks_receipt_idx
+    ON public.claim_photo_vision_checks (receipt_id);
+
+ALTER TABLE public.claim_photo_vision_checks ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.claim_photo_vision_checks FROM PUBLIC, anon, authenticated, service_role;
+-- END CLAIM PHOTO VISION
+
 -- Force PostgREST to reload schema cache so changes are immediately visible
 NOTIFY pgrst, 'reload schema';

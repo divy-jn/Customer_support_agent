@@ -18,7 +18,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import pytest
 
-from app import claim_photo_verification as verifier, tools
+from app import claim_photo_verification as verifier, claim_photo_vision, tools
 from app.config import settings
 from app.main import app
 from app.models import EscalationLifecycleStatus
@@ -294,15 +294,22 @@ def test_private_findings_stay_out_of_receipts_websocket_and_model_input(test_po
     with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
         _store(cur, d19, original)
     assert verifier.run_batch(dsn) == verifier.BatchResult(2, 0)
+    observation = {"status": "inconclusive", "observation": "Private vision finding", "photo_positions": [1]}
+    fake_vision = SimpleNamespace(
+        model_id="synthetic-private-vision",
+        analyze=lambda *_: json.dumps(dict.fromkeys(("product_model", "reported_issue", "invoice_label"), observation)),
+    )
+    assert claim_photo_vision.run_batch(dsn, fake_vision) == claim_photo_vision.BatchResult(2, 0)
     assert _refresh(d07).json() == _refresh(d07, request_id=requested["request_id"]).json() == receipt
     assert _refresh((d19[0], d07[1]), request_id=requested["request_id"]).status_code == 404
     for row in _rows(
         dsn,
         """SELECT role, has_table_privilege(role, 'public.claim_photo_analyses', 'SELECT') AS analysis,
-                        has_table_privilege(role, 'public.claim_photo_matches', 'SELECT') AS matches
+                        has_table_privilege(role, 'public.claim_photo_matches', 'SELECT') AS matches,
+                        has_table_privilege(role, 'public.claim_photo_vision_checks', 'SELECT') AS vision
            FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) AS roles(role)""",
     ):
-        assert row["analysis"] is False and row["matches"] is False
+        assert row["analysis"] is False and row["matches"] is False and row["vision"] is False
 
     def rpc(name, params):
         def execute():
@@ -353,7 +360,8 @@ def test_private_findings_stay_out_of_receipts_websocket_and_model_input(test_po
     for payload in (receipt, welcome, assessment, answer, graph.await_args.args[0]):
         wire = json.dumps(payload, default=str)
         for private in ("sha256", "dhash", "exact_reuse", "camera_fields", "software_tags", "delivery_relation",
-                        "Private Review Editor", sha256(original).hexdigest()):
+                        "Private Review Editor", sha256(original).hexdigest(), "Private vision finding",
+                        "synthetic-private-vision", "product_model", "reported_issue", "invoice_label"):
             assert private not in wire
 
 
