@@ -1,13 +1,16 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Barrier
+from types import SimpleNamespace
 from uuid import uuid4
 
 import psycopg2
 import pytest
 from psycopg2.extras import Json
 
+from app import tools
+from app.order_triage import handle_triage_action
 from tests.conftest import _is_safe_test_database_dsn, get_test_postgres_dsn
 from tests.test_order_triage import request_action
 
@@ -212,6 +215,125 @@ def test_pre_shipment_help_reads_recorded_fulfillment_without_advancing_claim(tr
     assert [issue["id"] for issue in shipped["state"]["issues"]] == ["tracking", "delivery_delay"]
 
 
+@pytest.fixture
+def assess_from_read_only_connection(triage_data, monkeypatch):
+    dsn = triage_data["dsn"]
+
+    def load_facts(customer_id, claim_id):
+        with closing(psycopg2.connect(dsn)) as conn:
+            conn.set_session(readonly=True)
+            with conn, conn.cursor() as cur:
+                cur.execute("SET LOCAL ROLE service_role")
+                cur.execute("SELECT public.load_claim_assessment(%s, %s)", (customer_id, claim_id))
+                return cur.fetchone()[0]
+
+    def rpc(name, params):
+        assert name == "load_claim_assessment"
+
+        def execute():
+            return SimpleNamespace(data=load_facts(params["p_customer_id"], params["p_claim_id"]))
+
+        return SimpleNamespace(execute=execute)
+
+    monkeypatch.setattr(tools, "supabase", SimpleNamespace(rpc=rpc))
+    return load_facts
+
+
+def test_completed_accessory_claim_reads_purchase_facts_and_can_be_reassessed(
+    triage_data, chat, assess_from_read_only_connection,
+):
+    submit, session = chat
+    order, buds = triage_data["d07"], triage_data["d07_buds"]
+    mira, asha = triage_data["mira"], triage_data["asha"]
+    draft = submit("select_order", order_id=order, order_status="delivered")["state"]
+    request = request_action("assess_claim", 1, claim_id=draft["claim_id"])
+    unavailable = handle_triage_action(mira, session, request)
+    assert unavailable["status"] == "not_found"
+    assert assess_from_read_only_connection(mira, draft["claim_id"]) is None
+    submit("select_issue", 1, issue="missing_contents")
+    submit("select_lines", 2, lines=[{"line_id": buds, "quantity": 1}])
+    done = submit("select_accessories", 3, lines=[{"line_id": buds, "accessory": "Ear tips"}])["state"]
+    assert done["step"] == "review"
+    request["revision"] = done["revision"]
+
+    assert handle_triage_action(asha, session, request) == unavailable
+    missing_payment = handle_triage_action(mira, session, request)["assessment"]
+    assert missing_payment["next_step"] == "specialist_review"
+    assert "verify the payment" in missing_payment["message"]
+
+    with closing(psycopg2.connect(triage_data["dsn"])) as conn, conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO payment_records (order_id, customer_id, transaction_reference, status, amount, payment_method) "
+            "VALUES (%s, %s, %s, 'captured', 200, 'UPI')", (order, mira, str(uuid4())),
+        )
+        cur.execute("UPDATE products SET price = 999 WHERE id = (SELECT product_id FROM order_items WHERE id = %s)", (buds,))
+
+    facts = assess_from_read_only_connection(mira, done["claim_id"])
+    assert facts["completed_at"] and facts["delivered_at"]
+    assert facts["basket_total"] == "200.00"
+    assert facts["lines"] == [{
+        "line_id": buds, "quantity": 1, "purchased_quantity": 1, "unit_price_inr": "100.00",
+        "category": "accessories", "warranty_months": 6, "accessory": "Ear tips", "accessory_included": True,
+    }]
+    result = handle_triage_action(mira, session, request)
+    assert result == handle_triage_action(mira, session, request_action(
+        "assess_claim", done["revision"], claim_id=done["claim_id"],
+    ))
+    assessment = result["assessment"]
+    assert set(assessment) == {"claim_id", "next_step", "message", "policy_version"}
+    assert assessment["claim_id"] == done["claim_id"]
+    assert assessment["next_step"] == "evidence_required"
+    assert assessment["policy_version"] == "demo-retail-v1"
+    assert submit()["state"] == done
+
+
+def test_legacy_claim_assessment_is_stable_across_photo_deadline(
+    triage_data, chat, assess_from_read_only_connection, monkeypatch,
+):
+    from app import claim_assessment
+
+    submit, session = chat
+    order = triage_data["multi"]
+    owner = triage_data["mira"]
+    submit("select_order", order_id=order, order_status="delivered")
+    submit("select_issue", 1, issue="wrong_item")
+    line_id = triage_data["multi_buds"]
+    state = submit("select_lines", 2, lines=[{"line_id": line_id, "quantity": 1}])["state"]
+    assert state["step"] == "review"
+    with closing(psycopg2.connect(triage_data["dsn"])) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE order_triage_claims SET completed_at=NULL WHERE id=%s", (state["claim_id"],))
+        cur.execute(
+            "INSERT INTO payment_records (order_id, customer_id, transaction_reference, status, amount, payment_method) "
+            "SELECT %s,%s,%s,'captured',sum(quantity*unit_price_inr),'UPI' FROM order_items WHERE order_id=%s",
+            (order, owner, str(uuid4()), order),
+        )
+    facts = assess_from_read_only_connection(owner, state["claim_id"])
+    assert facts["completed_at"] is None
+    deadline = datetime.fromisoformat(facts["delivered_at"]) + timedelta(hours=48)
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return clock.astimezone(tz)
+
+    monkeypatch.setattr(claim_assessment, "datetime", FixedClock)
+    for clock in (deadline - datetime.resolution, deadline, deadline + datetime.resolution):
+        request = request_action("assess_claim", state["revision"], claim_id=state["claim_id"])
+        assert handle_triage_action(owner, session, request) == {
+            "status": "ok",
+            "message": None,
+            "assessment": {
+                "claim_id": state["claim_id"],
+                "policy_version": "demo-retail-v1",
+                "next_step": "specialist_review",
+                "message": "A specialist needs to verify when this issue was reported.",
+            },
+        }, f"Assessment at {clock.isoformat()}"
+
+    assert submit()["state"] == state
+    assert assess_from_read_only_connection(owner, state["claim_id"]) == facts
+
+
 def test_other_customer_cannot_list_select_restore_or_mutate(triage_data, chat):
     submit, session = chat
     asha, dsn, order = triage_data["asha"], triage_data["dsn"], triage_data["d07"]
@@ -313,7 +435,8 @@ def test_tables_and_rpc_are_service_only(triage_data, role):
         cur.execute(
             "SELECT has_table_privilege(%s, 'order_triage_claims', 'SELECT'), "
             "has_table_privilege(%s, 'order_triage_requests', 'SELECT'), "
-            "has_function_privilege(%s, 'order_triage(bigint,text,uuid,bigint,jsonb)', 'EXECUTE')",
-            (role, role, role),
+            "has_function_privilege(%s, 'order_triage(bigint,text,uuid,bigint,jsonb)', 'EXECUTE'), "
+            "has_function_privilege(%s, 'load_claim_assessment(bigint,uuid)', 'EXECUTE')",
+            (role, role, role, role),
         )
-        assert cur.fetchone() == (False, False, False)
+        assert cur.fetchone() == (False, False, False, False)

@@ -1300,6 +1300,7 @@ CREATE TABLE IF NOT EXISTS public.order_triage_claims (
 );
 CREATE INDEX IF NOT EXISTS order_triage_claims_order_owner_idx
     ON public.order_triage_claims (order_id, customer_id);
+ALTER TABLE public.order_triage_claims ADD COLUMN IF NOT EXISTS completed_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS public.order_triage_requests (
     conversation_id bigint NOT NULL REFERENCES public.conversations(id) ON DELETE CASCADE,
@@ -1581,7 +1582,8 @@ BEGIN
                 EXIT transition;
             END IF;
             UPDATE public.order_triage_claims
-            SET issue = v_issue, step = v_step, selected_lines = v_selected, revision = v_revision + 1
+            SET issue = v_issue, step = v_step, selected_lines = v_selected, revision = v_revision + 1,
+                completed_at = CASE WHEN v_step = 'review' THEN statement_timestamp() END
             WHERE id = v_claim.id RETURNING * INTO v_claim;
         END IF;
 
@@ -1618,6 +1620,39 @@ END;
 $$;
 REVOKE EXECUTE ON FUNCTION public.order_triage(bigint, text, uuid, bigint, jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.order_triage(bigint, text, uuid, bigint, jsonb) TO service_role;
+
+-- Internal facts only. The application projects these into policy guidance for the customer.
+CREATE OR REPLACE FUNCTION public.load_claim_assessment(p_customer_id bigint, p_claim_id uuid)
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$
+    SELECT jsonb_build_object(
+        'issue', claim.issue, 'completed_at', claim.completed_at,
+        'order_status', o.status, 'order_date', o.order_date, 'delivered_at', o.delivered_at,
+        'payment', CASE WHEN payment.id IS NOT NULL THEN jsonb_build_object(
+            'status', payment.status, 'currency', payment.currency, 'amount', payment.amount::text
+        ) END,
+        'basket_total', (SELECT sum(li.quantity * li.unit_price_inr)::text
+                         FROM public.order_items li WHERE li.order_id = o.id),
+        'lines', (
+            SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                'line_id', selected.value->'line_id', 'quantity', selected.value->'quantity',
+                'purchased_quantity', li.quantity, 'unit_price_inr', li.unit_price_inr::text,
+                'category', p.category, 'warranty_months', p.warranty_months,
+                'accessory', selected.value->>'accessory',
+                'accessory_included', (selected.value->>'accessory') = ANY(p.in_box_accessories)
+            ) ORDER BY selected.position), '[]'::jsonb)
+            FROM jsonb_array_elements(claim.selected_lines) WITH ORDINALITY AS selected(value, position)
+            LEFT JOIN public.order_items li ON li.order_id = o.id AND li.id = (selected.value->>'line_id')::bigint
+            LEFT JOIN public.products p ON p.id = li.product_id
+        )
+    )
+    FROM public.order_triage_claims claim
+    JOIN public.conversations chat ON chat.id = claim.conversation_id AND chat.customer_id = claim.customer_id
+    JOIN public.orders o ON o.id = claim.order_id AND o.customer_id = claim.customer_id
+    LEFT JOIN public.payment_records payment ON payment.order_id = o.id AND payment.customer_id = claim.customer_id
+    WHERE claim.id = p_claim_id AND claim.customer_id = p_customer_id AND claim.step = 'review';
+$$;
+REVOKE EXECUTE ON FUNCTION public.load_claim_assessment(bigint, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.load_claim_assessment(bigint, uuid) TO service_role;
 -- END ORDER TRIAGE
 
 -- Force PostgREST to reload schema cache so changes are immediately visible

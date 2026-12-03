@@ -1,23 +1,23 @@
 """Typed customer-chat boundary for the transactional order triage workflow."""
 
-import json
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.claim_assessment import assess_claim
+from app.support_policy import SUPPORT_POLICY
+
 PositiveId = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
 Quantity = Annotated[int, Field(strict=True, gt=0, le=2**31 - 1)]
 OrderStatus = Literal["active", "shipped", "delivered", "cancelled", "refunded"]
-_POLICY = json.loads(Path(__file__).with_name("support_policy.json").read_text(encoding="utf-8"))
 
 
 def _pre_shipment_guidance(order: dict, now: datetime) -> str:
-    cancellation = _POLICY["cancellation"]
-    address_edit = _POLICY["address_edit"]
-    minutes = _POLICY["address_edit_minutes_exclusive"]
+    cancellation = SUPPORT_POLICY["cancellation"]
+    address_edit = SUPPORT_POLICY["address_edit"]
+    minutes = SUPPORT_POLICY["address_edit_minutes_exclusive"]
     cutoff = datetime.fromisoformat(order["order_date"]) + timedelta(minutes=minutes)
     shipped = order["shipped_at"] is not None
     processing = order["processing_started_at"] is not None
@@ -88,11 +88,16 @@ class SelectAccessories(TriageInput):
     lines: list[MissingContents] = Field(min_length=1)
 
 
+class AssessClaim(TriageInput):
+    kind: Literal["assess_claim"]
+    claim_id: UUID
+
+
 class TriageRequest(TriageInput):
     type: Literal["order_triage"]
     client_request_id: UUID
     revision: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
-    action: Open | SelectOrder | SelectIssue | SelectLines | SelectAccessories = Field(discriminator="kind")
+    action: Open | SelectOrder | SelectIssue | SelectLines | SelectAccessories | AssessClaim = Field(discriminator="kind")
 
 
 def order_triage(customer_id: int, session_id: str, request: TriageRequest | None = None) -> dict:
@@ -118,4 +123,9 @@ def handle_triage_action(customer_id: int | None, session_id: str, data: dict) -
         request = TriageRequest.model_validate(data)
     except ValidationError:
         return {"status": "invalid", "message": "Invalid order help selection. Check the quantities and choices."}
+    if isinstance(request.action, AssessClaim):
+        assessment = assess_claim(customer_id, request.action.claim_id)
+        if assessment is None:
+            return {"status": "not_found", "message": "This completed claim is unavailable.", "assessment": None}
+        return {"status": "ok", "message": None, "assessment": assessment}
     return order_triage(customer_id, session_id, request)

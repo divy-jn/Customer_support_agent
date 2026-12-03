@@ -192,7 +192,7 @@ class MockSupabase:
         return MockQuery(name)
 
     def rpc(self, name, params=None):
-        if name == "order_triage":
+        if name in {"order_triage", "load_claim_assessment"}:
             if demo_gateway is None:
                 raise RuntimeError("The order triage integration requires a seeded local PostgREST gateway.")
             return demo_gateway.rpc(name, params)

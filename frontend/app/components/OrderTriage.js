@@ -3,6 +3,12 @@
 import { useState } from "react";
 
 const chipClass = "rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 text-sm hover:border-indigo-500 disabled:opacity-50";
+const nextStepLabels = {
+  evidence_required: "Evidence required",
+  specialist_review: "Specialist review",
+  return_review: "Return review",
+  warranty_review: "Warranty review",
+};
 
 function Chip({ children, onClick, disabled }) {
   return (
@@ -112,7 +118,7 @@ function MissingContents({ state, send, disabled }) {
 }
 
 export default function OrderTriage({ reply, send, disabled, closeOrders }) {
-  const { state, orders, message, status } = reply || {};
+  const { state, orders, message, status, assessment } = reply || {};
   if (!state && !orders && !message) return null;
 
   return (
@@ -173,6 +179,15 @@ export default function OrderTriage({ reply, send, disabled, closeOrders }) {
                     </li>
                   ))}
                 </ul>
+              )}
+              <Chip disabled={disabled} onClick={() => send({
+                kind: "assess_claim", claim_id: state.claim_id,
+              })}>Check next step</Chip>
+              {assessment?.claim_id === state.claim_id && (
+                <div role="status" className="space-y-1 text-sm">
+                  <h5 className="font-semibold">{nextStepLabels[assessment.next_step]}</h5>
+                  <p>{assessment.message}</p>
+                </div>
               )}
             </>
           )}

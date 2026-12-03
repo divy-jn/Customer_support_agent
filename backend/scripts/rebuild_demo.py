@@ -63,6 +63,7 @@ APP_TABLES = (
 )
 
 APP_FUNCTIONS = (
+    "public.load_claim_assessment(bigint, uuid)",
     "public.order_triage(bigint, text, uuid, bigint, jsonb)",
     "public.order_triage_issue_options(text)",
     "public.get_pending_handoff(bigint, uuid)",
