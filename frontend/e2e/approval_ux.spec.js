@@ -6,8 +6,9 @@ const BACKEND_URL = 'http://127.0.0.1:8002';
  * Helper to reset test backend state and initialize a fresh customer session.
  */
 async function setupCustomerChat(page, { customerName = 'Amit Sharma', customerEmail = 'amit.sharma@example.com' } = {}) {
-  // 1. Reset backend session store & mutation call counters
-  await page.request.post(`${BACKEND_URL}/api/test/e2e/reset`);
+  // 1. Reset the approval fixture's server state and message budget for this case.
+  const reset = await page.request.post(`${BACKEND_URL}/api/test/e2e/reset?reset_approval_budget=true`);
+  expect(reset.ok()).toBeTruthy();
 
   // 2. Pre-seed an app token from the isolated test server.
   const login = await page.request.post(

@@ -81,8 +81,8 @@ export default function CustomersPage() {
   };
 
   return (
-    <div className="p-8 h-screen flex flex-col page-enter">
-      <div className="mb-6 flex justify-between items-end">
+    <div className="flex flex-col p-4 lg:h-screen lg:p-8 page-enter">
+      <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <h1 className="text-2xl font-bold">Customers</h1>
           <p className="text-[var(--text-muted)] mt-1">
@@ -91,13 +91,13 @@ export default function CustomersPage() {
           </p>
         </div>
         <form onSubmit={handleSearch} className="flex gap-2">
-          <div className="relative">
+          <div className="relative min-w-0 flex-1">
             <input
               type="text"
               value={searchQuery}
               onChange={handleSearchChange}
               placeholder="Search name or email..."
-              className="w-72 bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-4 py-2 text-sm focus:outline-none focus:border-[var(--accent)] pr-8"
+              className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-4 py-2 text-base focus:outline-none focus:border-[var(--accent)] pr-8 lg:w-72 lg:text-sm"
             />
             {searchQuery && (
               <button
@@ -109,22 +109,22 @@ export default function CustomersPage() {
               </button>
             )}
           </div>
-          <button type="submit" className="btn-glow px-4 py-2 text-sm">
+          <button type="submit" className="btn-glow shrink-0 px-4 py-2 text-sm">
             Search
           </button>
         </form>
       </div>
 
-      <div className="flex-1 flex gap-6 overflow-hidden pb-8">
+      <div className="flex flex-1 flex-col gap-4 pb-8 lg:flex-row lg:gap-6 lg:overflow-hidden">
         {/* Customer List */}
-        <div className="w-1/2 glass-card overflow-hidden flex flex-col">
+        <div className="glass-card flex min-w-0 flex-col overflow-hidden lg:w-1/2">
           <div className="bg-[#0f0f15] px-4 py-3 border-b border-[var(--border)] grid grid-cols-12 text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
             <div className="col-span-4">Name</div>
             <div className="col-span-5">Email</div>
             <div className="col-span-3 text-right">Tickets</div>
           </div>
 
-          <div className="flex-1 overflow-y-auto">
+          <div className="max-h-80 flex-1 overflow-y-auto lg:max-h-none">
             {loading ? (
               <div className="p-4">
                 <SkeletonTable rows={6} cols={3} />
@@ -174,7 +174,7 @@ export default function CustomersPage() {
         </div>
 
         {/* Customer Detail Profile */}
-        <div className="w-1/2 glass-card overflow-hidden flex flex-col">
+        <div className="glass-card flex min-w-0 flex-col overflow-hidden lg:w-1/2">
           {selectedCustomer ? (
             <>
               <div className="p-6 border-b border-[var(--border)] bg-[#0f0f15]">

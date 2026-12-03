@@ -581,6 +581,8 @@ export default function CustomerChatPage() {
             {identifiedCustomer && (
               <button
                 onClick={toggleDrawer}
+                aria-label={`View history for ${identifiedCustomer.name}`}
+                aria-expanded={drawerOpen}
                 className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--bg-input)] border border-[var(--border)] hover:border-indigo-500/50 transition-all text-xs group"
               >
                 <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-indigo-500 to-purple-500 flex items-center justify-center text-white font-bold text-[10px] shrink-0">
@@ -809,11 +811,12 @@ export default function CustomerChatPage() {
           CUSTOMER INFO DRAWER
           ══════════════════════════════════════════ */}
       {drawerOpen && (
-        <div className="w-80 border-l border-[var(--border)] bg-[var(--bg-secondary)] flex flex-col shadow-2xl animate-fade-in shrink-0">
+        <div className="fixed inset-y-0 right-0 z-30 flex w-80 max-w-full shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-secondary)] shadow-2xl animate-fade-in sm:static sm:z-auto">
           <div className="p-4 border-b border-[var(--border)] flex justify-between items-center shrink-0">
             <h3 className="font-semibold text-sm">My Profile</h3>
             <button
               onClick={toggleDrawer}
+              aria-label="Close history"
               className="w-7 h-7 rounded-lg bg-[var(--bg-input)] border border-[var(--border)] flex items-center justify-center text-[var(--text-muted)] hover:text-white hover:border-red-500/50 transition-all text-xs"
             >
               ✕

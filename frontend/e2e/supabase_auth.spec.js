@@ -50,8 +50,10 @@ test("customer signs in before opening chat and sees an authenticated history er
   await expect(page.locator("header").getByText("Online")).toBeVisible();
   expect(authCalls).toEqual([{ email, password }]);
   expect(socketTokens).toEqual([token]);
-  await page.getByRole("button", { name: /Gina/ }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "Could not load your history (403)." })).toBeVisible();
+  await page.getByRole("banner").getByRole("button", { name: "View history for Gina" }).click();
+  const historyError = page.getByRole("alert").filter({ hasText: "Could not load your history (403)." });
+  await expect(historyError).toBeVisible();
+  await expect(historyError).toBeInViewport({ ratio: 1 });
 });
 
 test("staff authenticates directory, search and history and sees the admin role boundary", async ({ page }) => {
@@ -76,7 +78,10 @@ test("staff authenticates directory, search and history and sees the admin role 
   await page.getByPlaceholder("Search name or email...").fill("Gina");
   await expect.poll(() => paths.includes("/api/v1/customers/search")).toBe(true);
   await customerEntry.click();
-  await expect(page.getByRole("alert").filter({ hasText: "Could not load customer history (503)." })).toBeVisible();
+  const historyError = page.getByRole("alert").filter({ hasText: "Could not load customer history (503)." });
+  await expect(historyError).toBeVisible();
+  await historyError.scrollIntoViewIfNeeded();
+  await expect(historyError).toBeInViewport({ ratio: 1 });
   expect(paths).toEqual(expect.arrayContaining(["/api/v1/customers", "/api/v1/customers/17/history"]));
   await page.goto("/admin/settings");
   await expect(page.getByRole("alert").filter({ hasText: "403" })).toBeVisible();
@@ -101,7 +106,10 @@ test("admin loads and filters authenticated activity logs", async ({ page }) => 
   await expect(page.getByRole("heading", { name: "Administrator sign-in" })).toBeVisible();
   expect(requests).toEqual([]);
   await submitSignIn(page);
-  await expect(page.getByRole("table").getByText("workflow_turn")).toBeVisible();
+  const logEntry = page.getByRole("table").getByRole("cell", { name: "workflow_turn", exact: true });
+  await expect(logEntry).toBeVisible();
+  await logEntry.scrollIntoViewIfNeeded();
+  await expect(logEntry).toBeInViewport();
   await page.getByLabel("Level", { exact: true }).selectOption("WARNING");
   await page.getByLabel("Search logs").fill("missing");
   await page.getByRole("button", { name: "Apply filters" }).click();

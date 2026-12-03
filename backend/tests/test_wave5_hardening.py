@@ -203,8 +203,8 @@ async def test_blocking_queries_allow_async_heartbeats(monkeypatch, local_sessio
                 assert response.status_code == 200
 
     elif boundary == "guardian":
-        result = ([], 0, False)
-        monkeypatch.setattr(domain_graph, "_ticket_history", slow_query)
+        result = ([], 0)
+        monkeypatch.setattr(domain_graph, "_load_ticket_snapshot", slow_query)
 
         async def run():
             state = {"message": "What are your hours?", "response": "We open at 9.", "customer_id": 17}

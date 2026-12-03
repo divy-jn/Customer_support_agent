@@ -136,6 +136,7 @@ import app.email_service as email_module
 import app.websocket.chat_handler as chat_handler_module
 import app.persistence.escalation as escalation_module
 from app.models import EscalationLifecycleStatus
+from app.websocket import rate_limiter
 
 def mock_ensure_durable_escalation_state(session_id, customer_id):
     return EscalationLifecycleStatus.NONE
@@ -448,8 +449,12 @@ def order_triage_prerequisite():
 
 
 @app.post("/api/test/e2e/reset")
-async def test_reset():
+async def test_reset(reset_approval_budget: bool = False):
     """Reset session store and mutation counters."""
+    if reset_approval_budget:
+        # Both approval projects sign in as the fixture customer with ID 1.
+        with rate_limiter._LOCAL_LOCK:
+            rate_limiter._LOCAL_EVENTS.pop("customer:1", None)
     session_store.clear()
     state_tracker["refund_calls"].clear()
     state_tracker["cancellation_calls"].clear()

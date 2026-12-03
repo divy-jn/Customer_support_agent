@@ -9,9 +9,9 @@ export const metadata = {
 export default function AgentLayout({ children }) {
   return (
     <StaffAuthGate>
-      <div className="flex min-h-screen">
+      <div className="flex min-h-screen flex-col lg:flex-row">
         <AgentSidebar />
-        <main className="flex-1 ml-64 min-h-screen">{children}</main>
+        <main className="min-w-0 flex-1 lg:ml-64 lg:min-h-screen">{children}</main>
       </div>
     </StaffAuthGate>
   );

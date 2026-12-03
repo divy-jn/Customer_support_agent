@@ -47,9 +47,9 @@ export default function AdminSidebar() {
   const pathname = usePathname();
 
   return (
-    <aside className="fixed left-0 top-0 h-full w-64 bg-[var(--bg-secondary)] border-r border-[var(--border)] flex flex-col z-50">
+    <aside className="flex flex-col border-b border-[var(--border)] bg-[var(--bg-secondary)] lg:fixed lg:inset-y-0 lg:left-0 lg:z-50 lg:w-64 lg:border-r lg:border-b-0">
       {/* Logo */}
-      <div className="p-6 border-b border-[var(--border)]">
+      <div className="border-b border-[var(--border)] p-4 lg:p-6">
         <h1 className="text-xl font-bold bg-gradient-to-r from-red-500 to-orange-500 bg-clip-text text-transparent">
           Tech Admin
         </h1>
@@ -59,7 +59,7 @@ export default function AdminSidebar() {
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 py-4 px-3 space-y-1">
+      <nav className="flex flex-wrap gap-1 px-3 py-2 lg:block lg:flex-1 lg:space-y-1 lg:py-4">
         {navItems.map((item) => {
           const isActive =
             item.href === "/admin"
@@ -69,7 +69,7 @@ export default function AdminSidebar() {
             <Link
               key={item.href}
               href={item.href}
-              className={`flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-200 ${
+              className={`flex items-center gap-2 rounded-xl px-2 py-2 text-sm font-medium transition-all duration-200 lg:gap-3 lg:px-4 lg:py-3 ${
                 isActive
                   ? "bg-red-500/10 text-red-400 border-l-2 border-red-500"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card)]"
