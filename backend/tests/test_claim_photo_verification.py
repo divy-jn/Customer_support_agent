@@ -302,6 +302,16 @@ def test_private_findings_stay_out_of_receipts_websocket_and_model_input(test_po
     assert claim_photo_vision.run_batch(dsn, fake_vision) == claim_photo_vision.BatchResult(2, 0)
     local = claim_photo_authenticity.LocalMetadataDetector()
     assert claim_photo_authenticity.run_batch(dsn, local) == claim_photo_authenticity.BatchResult(2, 0)
+    with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO public.tickets (customer_id, subject, description)
+                       VALUES (%s, 'Evidence review', 'Internal test') RETURNING id""", (d07[0],))
+        ticket, = cur.fetchone()
+        cur.execute("UPDATE public.conversations SET ticket_id = %s WHERE session_id = %s",
+                    (ticket, requested["session_id"]))
+    staff = TestClient(app).get(
+        f"/api/v1/tickets/{ticket}/photo-receipts/{receipt['receipt_id']}/report", headers=_auth(1, "agent"),
+    )
+    assert staff.status_code == 200 and staff.json()["verification_status"] == "FLAGGED"
     assert _refresh(d07).json() == _refresh(d07, request_id=requested["request_id"]).json() == receipt
     assert _refresh((d19[0], d07[1]), request_id=requested["request_id"]).status_code == 404
     for row in _rows(
@@ -309,10 +319,11 @@ def test_private_findings_stay_out_of_receipts_websocket_and_model_input(test_po
         """SELECT role, has_table_privilege(role, 'public.claim_photo_analyses', 'SELECT') AS analysis,
                         has_table_privilege(role, 'public.claim_photo_matches', 'SELECT') AS matches,
                         has_table_privilege(role, 'public.claim_photo_vision_checks', 'SELECT') AS vision,
-                        has_table_privilege(role, 'public.claim_photo_authenticity_checks', 'SELECT') AS authenticity
+                        has_table_privilege(role, 'public.claim_photo_authenticity_checks', 'SELECT') AS authenticity,
+                        has_table_privilege(role, 'public.claim_photo_reports', 'SELECT') AS report
            FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) AS roles(role)""",
     ):
-        assert not any(row[field] for field in ("analysis", "matches", "vision", "authenticity"))
+        assert not any(row[field] for field in ("analysis", "matches", "vision", "authenticity", "report"))
 
     def rpc(name, params):
         def execute():
@@ -365,7 +376,9 @@ def test_private_findings_stay_out_of_receipts_websocket_and_model_input(test_po
         for private in ("sha256", "dhash", "exact_reuse", "camera_fields", "software_tags", "delivery_relation",
                         "Private Review Editor", sha256(original).hexdigest(), "Private vision finding",
                         "synthetic-private-vision", "product_model", "reported_issue", "invoice_label",
-                        "Midjourney", "local_metadata", "ai_generation", "digital_editing"):
+                        "Midjourney", "local_metadata", "ai_generation", "digital_editing",
+                        "verification_status", "risk_score", "authenticity_summary", "report_version",
+                        "checks_complete", "source_versions", "duplicate_matches", "cross_order_exact"):
             assert private not in wire
 
 

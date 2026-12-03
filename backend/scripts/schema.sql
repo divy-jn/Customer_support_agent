@@ -1794,5 +1794,23 @@ ALTER TABLE public.claim_photo_authenticity_checks ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.claim_photo_authenticity_checks FROM PUBLIC, anon, authenticated, service_role;
 -- END CLAIM PHOTO AUTHENTICITY
 
+-- BEGIN CLAIM PHOTO REPORT (also applied by rebuild_demo --add-claim-photo-report)
+CREATE TABLE IF NOT EXISTS public.claim_photo_reports (
+    receipt_id uuid NOT NULL REFERENCES public.claim_photo_receipts(id) ON DELETE CASCADE,
+    report_version integer NOT NULL CHECK (report_version > 0),
+    report jsonb NOT NULL CHECK (jsonb_typeof(report) = 'object'),
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (receipt_id, report_version)
+);
+
+CREATE INDEX IF NOT EXISTS claim_photo_report_handoff_ticket_idx
+    ON public.pending_handoffs (ticket_id, session_id, customer_id);
+CREATE INDEX IF NOT EXISTS claim_photo_report_escalation_ticket_idx
+    ON public.escalation_events (ticket_id, session_id, customer_id) WHERE ticket_id IS NOT NULL;
+
+ALTER TABLE public.claim_photo_reports ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.claim_photo_reports FROM PUBLIC, anon, authenticated, service_role;
+-- END CLAIM PHOTO REPORT
+
 -- Force PostgREST to reload schema cache so changes are immediately visible
 NOTIFY pgrst, 'reload schema';

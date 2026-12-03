@@ -143,3 +143,54 @@ extra fields and mismatched identities. HTTP failures and malformed responses
 remain retryable and produce no findings. Both detectors write private
 observations for review, outside customer APIs, WebSocket events, and chat
 prompts.
+
+## 4. Staff claim-photo receipt report
+
+Apply the local additive migration from `backend` with
+`python -m scripts.rebuild_demo --add-claim-photo-report` and the existing
+`DEMO_DATABASE_URL` configuration. For other environments, apply the
+`CLAIM PHOTO REPORT` section of `backend/scripts/schema.sql` through the
+database migration process.
+
+Staff can call `GET /api/v1/tickets/{ticket_id}/photo-receipts/{receipt_id}/report`
+with the same agent or admin credentials used for takeover. The backend follows
+the receipt to its claim and conversation. The requested ticket must share
+the customer and have a durable link through that conversation, a handoff, or
+an escalation record. A ticket's order, when present, must match the claim.
+If the link leaves multiple completed claims eligible, the report is unavailable
+until the ticket identifies one through its existing linkage. Invalid pairings
+return 404. Responses use `Cache-Control: no-store`.
+
+Each read rebuilds the report from the current fingerprint and vision versions
+and the configured authenticity detector and version. It persists one private
+row per receipt and report version, updating the row only when the report
+changes. A later fingerprint can add a match to an earlier receipt. Match
+details contain only positions within this receipt, scope, kind, count, and
+minimum hash distance. They expose no records from the matched order.
+
+### Version 1 review-priority rules
+
+| Signal | Points |
+| --- | ---: |
+| Visible product/model, reported issue, or invoice/label conflict | 60 each |
+| Exact photo reuse across orders | 60 |
+| Visual similarity across orders | 20 |
+| Exact reuse on another claim for the same order | 10 |
+| Visual similarity on another claim for the same order | 5 |
+| Repeat within the same claim | 0 |
+| Comparable capture timestamp before recorded delivery | 15 |
+| Configured detector reports a possible AI-generation signal | 15 |
+| Configured detector reports a possible digital-editing signal | 5 |
+| Missing or retryable checks, missing EXIF, unavailable slip, or inconclusive visible evidence | 0 |
+
+Each rule contributes at most once per receipt. Only the strongest duplicate
+category adds points. The score is capped at 100 and prioritizes human review.
+`FLAGGED` starts at 60, even when other checks are pending. `VERIFIED` requires
+a zero score, complete fingerprint and configured detector results for every
+photo, and a complete vision check that supports both the model and the
+reported issue. An unavailable or unreadable slip is allowed because the owned
+order number establishes proof of purchase. All other reports are
+`NEEDS_REVIEW`. For D07, a readable BassBuds label can support the model while
+ear tips outside the frame leave the agent to establish whether the accessory
+is missing. The report supplies evidence and review reasons. Resolution
+authority remains with the existing claim process.
