@@ -40,6 +40,12 @@ class Settings(BaseSettings):
         default=15, gt=0, le=45, alias="CLAIM_AUTHENTICITY_EXTERNAL_TIMEOUT_SECONDS",
     )
 
+    claim_photo_vision_model_id: str = Field(default="", alias="CLAIM_PHOTO_VISION_MODEL_ID")
+    claim_photo_worker_batch_size: int = Field(default=8, ge=1, le=25, alias="CLAIM_PHOTO_WORKER_BATCH_SIZE")
+    claim_photo_worker_poll_seconds: float = Field(default=2, ge=0.05, le=60, alias="CLAIM_PHOTO_WORKER_POLL_SECONDS")
+    claim_photo_worker_retry_seconds: float = Field(default=60, ge=0.1, le=3600, alias="CLAIM_PHOTO_WORKER_RETRY_SECONDS")
+    claim_photo_worker_vision_concurrency: int = Field(default=2, ge=2, le=4, alias="CLAIM_PHOTO_WORKER_VISION_CONCURRENCY")
+
     # --- LLM ---
     llm_provider: Literal["bedrock", "vertex"] = Field(default="bedrock", alias="LLM_PROVIDER")
     aws_region: str = Field(default="us-east-1", alias="AWS_REGION")

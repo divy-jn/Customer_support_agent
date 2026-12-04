@@ -46,6 +46,18 @@ services:
     mem_limit: 192m
     restart: "on-failure:3"
 
+  claim-photo-worker:
+    profiles: ["claim-photo-processing"]
+    image: intellisupport-backend:prod
+    env_file: ${PROD_ENV_FILE:-.env.prod}
+    command: ["python", "-m", "app.claim_photo_worker"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    mem_limit: 640m
+    stop_grace_period: 125s
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend

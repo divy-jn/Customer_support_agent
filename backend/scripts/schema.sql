@@ -1812,5 +1812,9 @@ ALTER TABLE public.claim_photo_reports ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.claim_photo_reports FROM PUBLIC, anon, authenticated, service_role;
 -- END CLAIM PHOTO REPORT
 
+-- BEGIN CLAIM PHOTO PROCESSING (also applied by rebuild_demo --add-claim-photo-processing)
+ALTER TABLE public.claim_photo_receipts ADD COLUMN IF NOT EXISTS review_started_at timestamptz;
+-- END CLAIM PHOTO PROCESSING
+
 -- Force PostgREST to reload schema cache so changes are immediately visible
 NOTIFY pgrst, 'reload schema';

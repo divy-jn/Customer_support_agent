@@ -10,7 +10,8 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, asdict
 import json
 import logging
-from typing import Annotated, Literal, Protocol
+from threading import Lock
+from typing import Annotated, Literal, Protocol, TYPE_CHECKING
 from uuid import uuid4
 
 import psycopg2
@@ -21,8 +22,12 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from app.claim_photo_export import prepare_photo_jpeg
 from app.claim_photos import MAX_FILES
+from app.claim_photo_verification import ANALYSIS_VERSION as FINGERPRINT_VERSION
 from app.config import settings
 from app.llm_factory import get_llm
+
+if TYPE_CHECKING:
+    from app.claim_photo_authenticity import DetectorIdentity
 
 ANALYSIS_VERSION = 1
 MAX_BATCH_SIZE = 25
@@ -127,25 +132,37 @@ class VisionProvider(Protocol):
     def analyze(self, facts: ClaimFacts, photos: tuple[VisionPhoto, ...]) -> str: ...
 
 
+_PROVIDER_LOGGER_NAMES = (
+    "langchain_aws.chat_models.bedrock_converse", "botocore.endpoint",
+    "botocore.parsers", "botocore.auth", "botocore.hooks",
+)
+_provider_log_lock = Lock()
+_provider_log_levels: dict[logging.Logger, int] = {}
+_active_provider_calls = 0
+
+
 @contextmanager
 def _private_inference():
-    # The Converse wrapper and SDK can log payloads at debug level. This worker
-    # runs separately from the web application and has no request tracing.
-    provider_logs = [
-        logging.getLogger(name) for name in (
-            "langchain_aws.chat_models.bedrock_converse", "botocore.endpoint",
-            "botocore.parsers", "botocore.auth", "botocore.hooks",
-        )
-    ]
-    levels = [log.level for log in provider_logs]
+    # Provider log levels are process-wide. Guard the first and last transitions
+    # so overlapping calls share suppression without blocking inference.
+    global _active_provider_calls
+    with _provider_log_lock:
+        if _active_provider_calls == 0:
+            for name in _PROVIDER_LOGGER_NAMES:
+                logger = logging.getLogger(name)
+                _provider_log_levels[logger] = logger.level
+                logger.setLevel(logging.CRITICAL + 1)
+        _active_provider_calls += 1
     try:
-        for log in provider_logs:
-            log.setLevel(logging.CRITICAL + 1)
         with tracing_context(enabled=False):
             yield
     finally:
-        for log, level in zip(provider_logs, levels):
-            log.setLevel(level)
+        with _provider_log_lock:
+            _active_provider_calls -= 1
+            if _active_provider_calls == 0:
+                for logger, level in _provider_log_levels.items():
+                    logger.setLevel(level)
+                _provider_log_levels.clear()
 
 
 class BedrockVision:
@@ -228,7 +245,7 @@ def _load_receipt(cur, receipt_id: str) -> tuple[ClaimFacts, list[tuple[int, mem
     return ClaimFacts(order, issue, tuple(SelectedLine(**line) for line in lines)), photos
 
 
-def _claim_receipt(cur, receipt_id: str, model_id: str, token: str) -> bool:
+def _claim_receipt(cur, receipt_id: str, model_id: str, token: str, retry_delay: float = 0) -> bool:
     cur.execute(
         """WITH available AS (
                SELECT id FROM public.claim_photo_receipts WHERE id = %s FOR NO KEY UPDATE SKIP LOCKED
@@ -239,10 +256,11 @@ def _claim_receipt(cur, receipt_id: str, model_id: str, token: str) -> bool:
            ON CONFLICT (analysis_version, receipt_id) DO UPDATE
            SET model_id = EXCLUDED.model_id, status = 'processing', attempted_at = clock_timestamp(),
                lease_token = EXCLUDED.lease_token, lease_expires_at = EXCLUDED.lease_expires_at
-           WHERE work.status = 'retryable'
+           WHERE (work.status = 'retryable'
+                  AND work.attempted_at <= statement_timestamp() - %s * interval '1 second')
               OR (work.status = 'processing' AND work.lease_expires_at <= clock_timestamp())
            RETURNING receipt_id""",
-        (receipt_id, ANALYSIS_VERSION, model_id, token, LEASE_SECONDS),
+        (receipt_id, ANALYSIS_VERSION, model_id, token, LEASE_SECONDS, retry_delay),
     )
     return cur.fetchone() is not None
 
@@ -251,11 +269,12 @@ def _finish(cur, receipt_id: str, token: str, findings: VisionFindings | None) -
     cur.execute(
         """UPDATE public.claim_photo_vision_checks
            SET status = %s, lease_token = NULL, lease_expires_at = NULL,
-               completed_at = CASE WHEN %s THEN clock_timestamp() END, findings = %s
+               completed_at = CASE WHEN %s THEN clock_timestamp() END, findings = %s,
+               attempted_at = CASE WHEN %s THEN attempted_at ELSE clock_timestamp() END
            WHERE analysis_version = %s AND receipt_id = %s AND status = 'processing' AND lease_token = %s""",
         ("complete" if findings is not None else "retryable", findings is not None,
          Json(findings.model_dump(mode="json")) if findings is not None else None,
-         ANALYSIS_VERSION, receipt_id, token),
+         findings is not None, ANALYSIS_VERSION, receipt_id, token),
     )
     return cur.rowcount == 1
 
@@ -266,32 +285,49 @@ class BatchResult:
     failed: int
 
 
-def run_batch(dsn: str, provider: VisionProvider, batch_size: int = 5) -> BatchResult:
+def run_batch(
+    dsn: str, provider: VisionProvider, batch_size: int = 5, *, retry_delay: float = 0,
+    required_detector: "DetectorIdentity | None" = None,
+) -> BatchResult:
     """Process at most batch_size receipts, with no database transaction during inference."""
     if not 1 <= batch_size <= MAX_BATCH_SIZE:
         raise ValueError(f"batch_size must be between 1 and {MAX_BATCH_SIZE}")
     model_id = provider.model_id
     if model_id != model_id.strip() or not 1 <= len(model_id) <= 512:
         raise ValueError("Provide a valid vision model identifier.")
+    ready = ""
+    params = (ANALYSIS_VERSION, retry_delay)
+    if required_detector is not None:
+        ready = """AND receipt.photo_count = (
+                    SELECT count(*) FROM public.claim_photo_objects photo
+                    JOIN public.claim_photo_analyses fingerprint ON fingerprint.object_key = photo.object_key
+                        AND fingerprint.analysis_version = %s AND fingerprint.status = 'complete'
+                    JOIN public.claim_photo_authenticity_checks detector ON detector.object_key = photo.object_key
+                        AND detector.detector = %s AND detector.detector_version = %s AND detector.status = 'complete'
+                    WHERE photo.receipt_id = receipt.id
+                )"""
+        params += (FINGERPRINT_VERSION, required_detector.detector, required_detector.version)
     completed = failed = 0
     with closing(psycopg2.connect(dsn, connect_timeout=5)) as conn:
         with conn, conn.cursor() as cur:
             cur.execute(
-                """SELECT receipt.id FROM public.claim_photo_receipts receipt
-                   LEFT JOIN public.claim_photo_vision_checks work
-                     ON work.receipt_id = receipt.id AND work.analysis_version = %s
-                   WHERE work.status IS NULL OR work.status = 'retryable'
-                      OR (work.status = 'processing' AND work.lease_expires_at <= clock_timestamp())
-                   ORDER BY work.attempted_at NULLS FIRST, receipt.received_at, receipt.id
-                   LIMIT %s""",
-                (ANALYSIS_VERSION, batch_size),
+                f"""SELECT receipt.id FROM public.claim_photo_receipts receipt
+                    LEFT JOIN public.claim_photo_vision_checks work
+                      ON work.receipt_id = receipt.id AND work.analysis_version = %s
+                    WHERE (work.status IS NULL OR (work.status = 'retryable'
+                           AND work.attempted_at <= statement_timestamp() - %s * interval '1 second')
+                       OR (work.status = 'processing' AND work.lease_expires_at <= clock_timestamp()))
+                    {ready}
+                    ORDER BY work.attempted_at NULLS FIRST, receipt.received_at, receipt.id
+                    LIMIT %s""",
+                (*params, batch_size),
             )
             receipt_ids = [receipt_id for (receipt_id,) in cur.fetchall()]
 
         for receipt_id in receipt_ids:
             token = str(uuid4())
             with conn, conn.cursor() as cur:
-                if not _claim_receipt(cur, receipt_id, model_id, token):
+                if not _claim_receipt(cur, receipt_id, model_id, token, retry_delay):
                     continue
             try:
                 with conn, conn.cursor() as cur:

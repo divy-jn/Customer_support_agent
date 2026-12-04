@@ -206,7 +206,20 @@ def _record_retry(cur, object_key: str) -> None:
     )
 
 
-def run_batch(dsn: str, batch_size: int = 25) -> BatchResult:
+def _mark_review_started(dsn: str, receipt_id: str) -> None:
+    # Publish the marker before decoding, independently of the fingerprint's object lock.
+    with closing(psycopg2.connect(dsn, connect_timeout=5)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout = '5s'")
+        cur.execute(
+            """UPDATE public.claim_photo_receipts SET review_started_at = clock_timestamp()
+               WHERE id = %s AND review_started_at IS NULL""",
+            (receipt_id,),
+        )
+
+
+def run_batch(
+    dsn: str, batch_size: int = 25, *, retry_delay: float = 0, track_review: bool = False,
+) -> BatchResult:
     """Process up to batch_size originals, committing each result and its pairs together."""
     if not 1 <= batch_size <= MAX_BATCH_SIZE:
         raise ValueError(f"batch_size must be between 1 and {MAX_BATCH_SIZE}")
@@ -220,10 +233,12 @@ def run_batch(dsn: str, batch_size: int = 25) -> BatchResult:
                    JOIN public.claim_photo_receipts receipt ON receipt.id = obj.receipt_id
                    LEFT JOIN public.claim_photo_analyses result
                      ON result.object_key = obj.object_key AND result.analysis_version = %s
-                   WHERE result.status IS DISTINCT FROM 'complete'
+                   WHERE result.status IS NULL
+                      OR (result.status = 'retryable'
+                          AND result.attempted_at <= statement_timestamp() - %s * interval '1 second')
                    ORDER BY result.attempted_at NULLS FIRST, receipt.received_at, receipt.id, obj.position
                    LIMIT %s""",
-                (ANALYSIS_VERSION, batch_size),
+                (ANALYSIS_VERSION, retry_delay, batch_size),
             )
             keys = [key for (key,) in cur.fetchall()]
 
@@ -232,21 +247,26 @@ def run_batch(dsn: str, batch_size: int = 25) -> BatchResult:
                 with conn, conn.cursor() as cur:
                     cur.execute("SET LOCAL statement_timeout = '30s'")
                     cur.execute(
-                        """SELECT obj.original, claim.id, claim.order_id, orders.delivered_at
+                        f"""SELECT obj.original, claim.id, claim.order_id, orders.delivered_at, receipt.id,
+                                  {"receipt.review_started_at" if track_review else "NULL"}
                            FROM public.claim_photo_objects obj
                            JOIN public.claim_photo_receipts receipt ON receipt.id = obj.receipt_id
                            JOIN public.order_triage_claims claim ON claim.id = receipt.claim_id
                            JOIN public.orders ON orders.id = claim.order_id
                            WHERE obj.object_key = %s AND NOT EXISTS (
                                SELECT 1 FROM public.claim_photo_analyses
-                               WHERE analysis_version = %s AND object_key = obj.object_key AND status = 'complete'
+                               WHERE analysis_version = %s AND object_key = obj.object_key
+                                 AND (status = 'complete'
+                                      OR attempted_at > statement_timestamp() - %s * interval '1 second')
                            )
                            FOR NO KEY UPDATE OF obj SKIP LOCKED""",
-                        (key, ANALYSIS_VERSION),
+                        (key, ANALYSIS_VERSION, retry_delay),
                     )
                     if (photo := cur.fetchone()) is None:
                         continue
-                    original, claim_id, order_id, delivered_at = photo
+                    original, claim_id, order_id, delivered_at, receipt_id, started_at = photo
+                    if track_review and started_at is None:
+                        _mark_review_started(dsn, receipt_id)
                     _publish(cur, key, claim_id, order_id, analyze_image(bytes(original), delivered_at))
                 completed += 1
             except Exception as exc:

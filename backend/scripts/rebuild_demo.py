@@ -455,6 +455,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Install private receipt reports on the local demo without rebuilding or reseeding it.",
     )
+    mode.add_argument(
+        "--add-claim-photo-processing",
+        action="store_true",
+        help="Enable receipt processing progress on the local demo without rebuilding or reseeding it.",
+    )
     parser.add_argument(
         "--confirm",
         type=str,
@@ -493,6 +498,7 @@ def main(argv: list[str] | None = None) -> int:
             (args.add_claim_photo_vision, "CLAIM PHOTO VISION"),
             (args.add_claim_photo_authenticity, "CLAIM PHOTO AUTHENTICITY"),
             (args.add_claim_photo_report, "CLAIM PHOTO REPORT"),
+            (args.add_claim_photo_processing, "CLAIM PHOTO PROCESSING"),
         )
         if section := next((name for enabled, name in sections if enabled), None):
             raw_url = get_demo_database_url()

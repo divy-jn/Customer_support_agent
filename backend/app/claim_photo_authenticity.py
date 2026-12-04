@@ -200,21 +200,28 @@ def _verify_identity(report: DetectorReport, expected: DetectorIdentity) -> None
         raise ValueError("Detector response identity or version does not match the configuration.")
 
 
-def configured_detector() -> Detector:
+def configured_detector_identity() -> DetectorIdentity:
     if settings.claim_authenticity_provider == "local":
-        return LocalMetadataDetector()
+        return LocalMetadataDetector.identity
     if settings.claim_authenticity_provider != "external":
         raise ValueError("Unknown authenticity detector provider.")
+    return DetectorIdentity(detector=settings.claim_authenticity_external_name,
+                            version=settings.claim_authenticity_external_version)
+
+
+def configured_detector() -> Detector:
+    identity = configured_detector_identity()
+    if settings.claim_authenticity_provider == "local":
+        return LocalMetadataDetector()
     return ExternalHttpDetector(
-        DetectorIdentity(detector=settings.claim_authenticity_external_name,
-                         version=settings.claim_authenticity_external_version),
+        identity,
         settings.claim_authenticity_external_url,
         settings.claim_authenticity_external_timeout_seconds,
         settings.claim_authenticity_external_token.get_secret_value(),
     )
 
 
-def _claim_photo(cur, key: str, identity: DetectorIdentity, token: str) -> bool:
+def _claim_photo(cur, key: str, identity: DetectorIdentity, token: str, retry_delay: float = 0) -> bool:
     cur.execute(
         """WITH available AS (
                SELECT object_key FROM public.claim_photo_objects WHERE object_key = %s
@@ -227,10 +234,11 @@ def _claim_photo(cur, key: str, identity: DetectorIdentity, token: str) -> bool:
            ON CONFLICT (object_key, detector, detector_version) DO UPDATE
            SET status = 'processing', attempted_at = clock_timestamp(), lease_token = EXCLUDED.lease_token,
                lease_expires_at = EXCLUDED.lease_expires_at
-           WHERE work.status = 'retryable'
+           WHERE (work.status = 'retryable'
+                  AND work.attempted_at <= statement_timestamp() - %s * interval '1 second')
               OR (work.status = 'processing' AND work.lease_expires_at <= clock_timestamp())
            RETURNING object_key""",
-        (key, identity.detector, identity.version, token, LEASE_SECONDS),
+        (key, identity.detector, identity.version, token, LEASE_SECONDS, retry_delay),
     )
     return cur.fetchone() is not None
 
@@ -239,11 +247,12 @@ def _finish(cur, key: str, identity: DetectorIdentity, token: str, report: Detec
     cur.execute(
         """UPDATE public.claim_photo_authenticity_checks
            SET status = %s, lease_token = NULL, lease_expires_at = NULL,
-               completed_at = CASE WHEN %s THEN clock_timestamp() END, findings = %s
+               completed_at = CASE WHEN %s THEN clock_timestamp() END, findings = %s,
+               attempted_at = CASE WHEN %s THEN attempted_at ELSE clock_timestamp() END
            WHERE object_key = %s AND detector = %s AND detector_version = %s
              AND status = 'processing' AND lease_token = %s""",
         ("complete" if report is not None else "retryable", report is not None,
-         Json(report.for_storage()) if report is not None else None,
+         Json(report.for_storage()) if report is not None else None, report is not None,
          key, identity.detector, identity.version, token),
     )
     return cur.rowcount == 1
@@ -264,7 +273,10 @@ def _read_input(cur, key: str, needs_jpeg: bool) -> tuple:
     return row
 
 
-def run_batch(dsn: str, detector: Detector, batch_size: int = 25) -> BatchResult:
+def run_batch(
+    dsn: str, detector: Detector, batch_size: int = 25, *, retry_delay: float = 0,
+    require_fingerprints: bool = False,
+) -> BatchResult:
     """Process a bounded set of images. Leases let HTTP run outside database transactions."""
     if not 1 <= batch_size <= MAX_BATCH_SIZE:
         raise ValueError(f"batch_size must be between 1 and {MAX_BATCH_SIZE}")
@@ -278,7 +290,8 @@ def run_batch(dsn: str, detector: Detector, batch_size: int = 25) -> BatchResult
                    JOIN public.claim_photo_receipts receipt ON receipt.id = photo.receipt_id
                    LEFT JOIN public.claim_photo_authenticity_checks work
                      ON work.object_key = photo.object_key AND work.detector = %s AND work.detector_version = %s
-                   WHERE (work.status IS NULL OR work.status = 'retryable'
+                   WHERE (work.status IS NULL OR (work.status = 'retryable'
+                       AND work.attempted_at <= statement_timestamp() - %s * interval '1 second')
                        OR (work.status = 'processing' AND work.lease_expires_at <= clock_timestamp()))
                      AND (%s OR EXISTS (
                          SELECT 1 FROM public.claim_photo_analyses analysis
@@ -287,7 +300,8 @@ def run_batch(dsn: str, detector: Detector, batch_size: int = 25) -> BatchResult
                      ))
                    ORDER BY work.attempted_at NULLS FIRST, receipt.received_at, receipt.id, photo.position
                    LIMIT %s""",
-                (identity.detector, identity.version, needs_jpeg, FINGERPRINT_VERSION, batch_size),
+                (identity.detector, identity.version, retry_delay, needs_jpeg and not require_fingerprints,
+                 FINGERPRINT_VERSION, batch_size),
             )
             keys = [key for (key,) in cur.fetchall()]
         for key in keys:
@@ -296,7 +310,7 @@ def run_batch(dsn: str, detector: Detector, batch_size: int = 25) -> BatchResult
             # time count against it. Leave time to close the connection and record the result.
             request_deadline = monotonic() + LEASE_SECONDS - LEASE_CLEANUP_SECONDS
             with conn, conn.cursor() as cur:
-                if not _claim_photo(cur, key, identity, token):
+                if not _claim_photo(cur, key, identity, token, retry_delay):
                     continue
             try:
                 with conn, conn.cursor() as cur:

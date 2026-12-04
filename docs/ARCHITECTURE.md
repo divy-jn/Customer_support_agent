@@ -194,3 +194,36 @@ order number establishes proof of purchase. All other reports are
 ear tips outside the frame leave the agent to establish whether the accessory
 is missing. The report supplies evidence and review reasons. Resolution
 authority remains with the existing claim process.
+
+## Automatic claim-photo processing
+
+`python -m app.claim_photo_worker` polls PostgreSQL for committed receipts,
+including any uploaded before startup. Uploads still commit originals and
+return their receipt without waiting for a provider. The worker runs separate
+fingerprint, authenticity, and vision lanes. A photo's fingerprint supplies
+its authenticity input. A receipt becomes eligible for vision when every
+photo has a completed fingerprint and configured authenticity result.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `CLAIM_PHOTO_VISION_MODEL_ID` | Required | Image-capable Bedrock model or inference profile |
+| `CLAIM_PHOTO_WORKER_BATCH_SIZE` | 8 | Maximum items per batch, 1–25 |
+| `CLAIM_PHOTO_WORKER_POLL_SECONDS` | 2 | Wait after an idle batch, 0.05–60 seconds |
+| `CLAIM_PHOTO_WORKER_RETRY_SECONDS` | 60 | Fixed per-item cooldown after failure, 0.1–3,600 seconds |
+| `CLAIM_PHOTO_WORKER_VISION_CONCURRENCY` | 2 | Independent vision lanes per process, 2–4 |
+
+Workers exclude completed versioned results and claim new or due work first.
+After an error the same item becomes eligible again when its cooldown expires.
+An expired vision or authenticity lease becomes eligible after 120 seconds.
+Fingerprinting retains its short database lock and serializes match
+publication. A provider can be called again if its worker stopped before
+persisting a result. Repeated completed results are reused across restarts.
+
+The customer can read
+`GET /api/v1/claims/{claim_id}/photo-receipts/{receipt_id}/processing-status`
+with customer authentication. It returns the requested `receipt_id` and
+`processing_status`. `received` means the receipt is committed and work has
+yet to start. `reviewing` includes pending checks and retries. The worker
+records the start before fingerprinting. `review_complete` requires a completed
+fingerprint and configured authenticity result for every photo, plus the
+completed vision check. A valid inconclusive finding completes its check.

@@ -44,6 +44,28 @@ done
 
 The revision on both images should match the clean checkout's commit. Restarting containers alone cannot apply frontend build-time URL changes.
 
+## Enable automatic claim-photo processing
+
+Apply the additive `CLAIM PHOTO PROCESSING` section of
+`backend/scripts/schema.sql` to the deployment database through the existing
+database migration process. The earlier claim photo, fingerprint, vision,
+and authenticity sections must already be installed. The additive command
+for a local demo is `python -m scripts.rebuild_demo --add-claim-photo-processing`
+from `backend`, with `DEMO_DATABASE_URL` pointing to the demo database.
+
+Set `CLAIM_PHOTO_VISION_MODEL_ID` in `.env.prod` to an image-capable Bedrock
+model or inference profile permitted by the existing AWS credentials.
+The worker uses the backend image, database connection, and Bedrock
+configuration. The default authenticity detector uses local metadata.
+Once the backend image is built, enable the Compose profile:
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml --profile claim-photo-processing up -d --no-build claim-photo-worker
+```
+
+Outside Compose, run `python -m app.claim_photo_worker` from `backend` with the
+same environment. [Worker configuration and receipt progress](docs/ARCHITECTURE.md#automatic-claim-photo-processing)
+
 ## Verify the release
 
 1. Check the backend startup log for `LangSmith tracing enabled project=`, the expected `endpoint=`, and `api_key_set=True` when hosted tracing is configured. An intentionally disabled installation logs `LangSmith tracing disabled`. Inspect one synthetic chat turn in the selected LangSmith project. Keep inputs and outputs hidden for deployed chat.

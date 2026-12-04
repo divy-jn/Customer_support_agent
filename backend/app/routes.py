@@ -16,6 +16,7 @@ from app.dependencies import (
     verify_operator_access, verify_staff_directory,
 )
 from app.claim_photo_report import router as claim_photo_report_router
+from app.claim_photo_status import router as claim_photo_status_router
 from app.claim_photos import router as claim_photos_router
 from app.config import settings
 from app.supabase_auth import exchange_supabase_token
@@ -50,6 +51,7 @@ from app.llm_factory import MODEL_CHOICES, SETTINGS_FILE, resolve_model
 router = APIRouter()
 router.include_router(claim_photos_router)
 router.include_router(claim_photo_report_router)
+router.include_router(claim_photo_status_router)
 auth_router = APIRouter()
 auth_router.add_api_route("/auth/supabase/exchange", exchange_supabase_token, methods=["POST"])
 

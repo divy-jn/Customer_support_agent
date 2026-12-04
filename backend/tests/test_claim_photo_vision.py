@@ -1,14 +1,19 @@
 """Offline provider and PostgreSQL tests for private receipt vision findings."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict
 from io import BytesIO
 import json
 import logging
+from logging.handlers import BufferingHandler
 import os
+from threading import Event
+from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
+from langsmith import get_tracing_context, tracing_context
 from PIL import ExifTags, Image
 import psycopg2
 import pytest
@@ -250,6 +255,85 @@ def test_bedrock_converse_adapter_sends_one_ordered_private_request(monkeypatch,
         with Image.open(BytesIO(photo.jpeg)) as image:
             assert not image.getexif()
     assert "BassBuds TWS" not in caplog.text and raw not in caplog.text
+
+
+@pytest.mark.parametrize("exception_call", [None, "A", "B"])
+def test_overlapping_vision_calls_keep_provider_logs_private(monkeypatch, caplog, exception_call):
+    monkeypatch.setattr(settings, "llm_provider", "bedrock")
+    loggers = [logging.getLogger(name) for name in (
+        "langchain_aws.chat_models.bedrock_converse", "botocore.endpoint",
+        "botocore.parsers", "botocore.auth", "botocore.hooks",
+    )]
+    original_levels = [logging.NOTSET, logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR]
+    captured = BufferingHandler(100)
+    caplog.set_level(logging.DEBUG)
+    for logger, level in zip(loggers, original_levels, strict=True):
+        monkeypatch.setattr(logger, "handlers", [captured, *logger.handlers])
+        caplog.set_level(level, logger=logger.name)
+    loggers[1].debug("synthetic-logging-control")
+    assert "synthetic-logging-control" in [record.getMessage() for record in captured.buffer]
+
+    entered_a, entered_b, finish_a, emit_b, emitted_b, finish_b = (Event() for _ in range(6))
+    raw = json.dumps(_findings())
+
+    def fake_model(model, **_):
+        def invoke(_messages):
+            assert get_tracing_context()["enabled"] is False
+            if model == "A":
+                entered_a.set()
+                assert finish_a.wait(5)
+            else:
+                entered_b.set()
+                assert emit_b.wait(5)
+                for logger in loggers:
+                    logger.debug("synthetic-private-marker-from-B")
+                emitted_b.set()
+                assert finish_b.wait(5)
+            if model == exception_call:
+                raise TimeoutError("synthetic provider failure")
+            return SimpleNamespace(response_metadata={"stopReason": "end_turn"}, tool_calls=[], content=raw)
+        return SimpleNamespace(invoke=invoke)
+
+    monkeypatch.setattr(vision, "get_llm", fake_model)
+    facts = vision.ClaimFacts(7, "missing_contents", ())
+    photos = (vision.VisionPhoto(1, b"synthetic photo"),)
+
+    def analyze(model):
+        with tracing_context(enabled=True):
+            try:
+                return vision.BedrockVision(model).analyze(facts, photos)
+            finally:
+                assert get_tracing_context()["enabled"] is True
+
+    def assert_exit(future, model):
+        if exception_call == model:
+            with pytest.raises(TimeoutError, match="synthetic provider failure"):
+                future.result(timeout=5)
+        else:
+            assert future.result(timeout=5) == raw
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            call_a = pool.submit(analyze, "A")
+            assert entered_a.wait(5)
+            call_b = pool.submit(analyze, "B")
+            assert entered_b.wait(5)
+            finish_a.set()
+            assert_exit(call_a, "A")
+            emit_b.set()
+            assert emitted_b.wait(5)
+            assert "synthetic-private-marker-from-B" not in [record.getMessage() for record in captured.buffer]
+            assert [logger.level for logger in loggers] == [logging.CRITICAL + 1] * len(loggers)
+            finish_b.set()
+            assert_exit(call_b, "B")
+        finally:
+            finish_a.set()
+            emit_b.set()
+            finish_b.set()
+    assert [logger.level for logger in loggers] == original_levels
+    loggers[1].debug("synthetic-restored-logging-control")
+    assert "synthetic-restored-logging-control" in [record.getMessage() for record in captured.buffer]
+
 
 
 @pytest.mark.requires_postgres
