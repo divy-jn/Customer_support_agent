@@ -78,10 +78,17 @@ def test_inconsistent_payment_total_requires_verification():
     assert route == "specialist_review" and "verify the payment" in message
 
 
-@pytest.mark.parametrize("issue", ["delivery_dispute", "delivery_delay"])
-def test_delivery_investigation_never_requests_product_photos(issue):
+@pytest.mark.parametrize(("issue", "order_status", "resolution", "message_fragment"), [
+    ("delivery_dispute", "delivered", None, "investigate the recorded delivery"),
+    ("delivery_dispute", "delivered", "investigation", "Delivery investigation requested"),
+    ("delivery_dispute", "delivered", "customer_received", "This delivery claim is closed"),
+    ("delivery_dispute", "shipped", None, "still in transit"),
+    ("delivery_delay", "shipped", None, "still in transit"),
+])
+def test_delivery_investigation_never_requests_product_photos(issue, order_status, resolution, message_fragment):
     now = DELIVERY + timedelta(hours=6)
     facts = claim_facts(now, issue=issue)
-    facts["lines"] = []
+    facts.update(lines=[], order_status=order_status, delivery_resolution=resolution, payment={"status": "pending"})
     route, message = _next_step(facts, now)
-    assert route == "specialist_review" and "investigate the delivery" in message
+    assert route == "specialist_review" and message_fragment in message
+    assert "photo" not in message

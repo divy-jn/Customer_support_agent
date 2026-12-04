@@ -118,6 +118,34 @@ function MissingContents({ state, send, disabled }) {
   );
 }
 
+function DeliveryDispute({ state, send, disabled }) {
+  const { delivery_resolution: resolution, order } = state;
+  const received = resolution === "customer_received";
+  const investigating = resolution === "investigation";
+  const delivered = order.status === "delivered";
+  const choose = (outcome) => send({ kind: "resolve_delivery_dispute", claim_id: state.claim_id, outcome });
+
+  return (
+    <div className="space-y-2 text-sm">
+      <p role="status">
+        {received ? "Thanks for confirming that your parcel arrived. This delivery claim is closed."
+          : investigating ? "Delivery investigation requested. Support will check the recorded delivery."
+          : delivered ? "Support can investigate the recorded delivery. You don’t need to send photos."
+          : order.status === "shipped" ? "Your parcel is still in transit. Check tracking in Order help for delivery updates."
+          : "Open Order help to check the current delivery status."}
+      </p>
+      {!received && delivered && (
+        <div className="flex flex-wrap gap-2">
+          {!investigating && (
+            <Chip disabled={disabled} onClick={() => choose("investigation")}>Request delivery investigation</Chip>
+          )}
+          <Chip disabled={disabled} onClick={() => choose("customer_received")}>I received it</Chip>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function OrderTriage({ reply, customerToken, send, disabled, closeOrders }) {
   const { state, orders, message, status, assessment } = reply || {};
   const activeAssessment = assessment?.claim_id === state?.claim_id ? assessment : null;
@@ -171,7 +199,17 @@ export default function OrderTriage({ reply, customerToken, send, disabled, clos
           {state.step === "accessories" && (
             <MissingContents key={state.revision} state={state} send={send} disabled={disabled} />
           )}
-          {state.step === "review" && (
+          {state.step === "review" && state.issue === "delivery_dispute" && (
+            <DeliveryDispute state={state} send={send} disabled={disabled} />
+          )}
+          {state.step === "review" && state.issue === "delivery_delay" && (
+            <p role="status" className="text-sm">
+              {state.order.status === "shipped"
+                ? "Your parcel is still in transit. Check tracking in Order help, or contact support about the delay."
+                : "The delivery status changed. Open Order help for current options."}
+            </p>
+          )}
+          {state.step === "review" && !["delivery_delay", "delivery_dispute"].includes(state.issue) && (
             <>
               <h4 className="font-semibold">Claim summary</h4>
               <p className="text-sm">{state.issue_label}</p>

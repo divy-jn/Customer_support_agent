@@ -93,11 +93,19 @@ class AssessClaim(TriageInput):
     claim_id: UUID
 
 
+class ResolveDeliveryDispute(TriageInput):
+    kind: Literal["resolve_delivery_dispute"]
+    claim_id: UUID
+    outcome: Literal["investigation", "customer_received"]
+
+
 class TriageRequest(TriageInput):
     type: Literal["order_triage"]
     client_request_id: UUID
     revision: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
-    action: Open | SelectOrder | SelectIssue | SelectLines | SelectAccessories | AssessClaim = Field(discriminator="kind")
+    action: Open | SelectOrder | SelectIssue | SelectLines | SelectAccessories | AssessClaim | ResolveDeliveryDispute = Field(
+        discriminator="kind",
+    )
 
 
 def order_triage(customer_id: int, session_id: str, request: TriageRequest | None = None) -> dict:

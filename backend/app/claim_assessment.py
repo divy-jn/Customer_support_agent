@@ -14,6 +14,18 @@ def _utc(value: str | None) -> datetime | None:
 
 
 def _next_step(facts: dict, now: datetime) -> tuple[str, str]:
+    issue = facts["issue"]
+    if issue in {"delivery_dispute", "delivery_delay"}:
+        if facts.get("delivery_resolution") == "customer_received":
+            return "specialist_review", "Thanks for confirming that your parcel arrived. This delivery claim is closed."
+        if facts.get("delivery_resolution") == "investigation":
+            return "specialist_review", "Delivery investigation requested. Support will check the recorded delivery."
+        if facts["order_status"] == "shipped":
+            return "specialist_review", "Your parcel is still in transit. Check tracking in Order help or contact support about the delay."
+        if facts["order_status"] != "delivered":
+            return "specialist_review", "Open Order help to check the current delivery status."
+        return "specialist_review", "Support can investigate the recorded delivery. Select I received it if the parcel arrived."
+
     payment = facts["payment"]
     if payment and payment["status"] == "pending":
         return "specialist_review", "Your payment is still pending. A specialist needs to review it before discussing a resolution."
@@ -22,10 +34,6 @@ def _next_step(facts: dict, now: datetime) -> tuple[str, str]:
         or facts["basket_total"] is None or Decimal(payment["amount"]) != Decimal(facts["basket_total"])
     ):
         return "specialist_review", "A specialist needs to verify the payment for this order before discussing a resolution."
-
-    issue = facts["issue"]
-    if issue in {"delivery_delay", "delivery_dispute"}:
-        return "specialist_review", "Ask a specialist to investigate the delivery of this order."
 
     reported_at = _utc(facts["completed_at"])
     if reported_at is None:

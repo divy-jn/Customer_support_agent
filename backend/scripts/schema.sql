@@ -1310,6 +1310,30 @@ CREATE INDEX IF NOT EXISTS order_triage_claims_order_owner_idx
     ON public.order_triage_claims (order_id, customer_id);
 ALTER TABLE public.order_triage_claims ADD COLUMN IF NOT EXISTS completed_at timestamptz;
 
+-- One delivery dispute per owned order, shared by its claims in different chats.
+CREATE TABLE IF NOT EXISTS public.order_delivery_disputes (
+    order_id bigint NOT NULL,
+    customer_id bigint NOT NULL,
+    origin_claim_id uuid REFERENCES public.order_triage_claims(id) ON DELETE SET NULL,
+    status text NOT NULL CHECK (status IN ('investigation', 'customer_received')),
+    ticket_id bigint UNIQUE REFERENCES public.tickets(id) ON DELETE SET NULL,
+    handoff_key uuid,
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (order_id, customer_id),
+    FOREIGN KEY (order_id, customer_id) REFERENCES public.orders(id, customer_id) ON DELETE CASCADE
+);
+ALTER TABLE public.order_delivery_disputes ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.order_delivery_disputes FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.order_delivery_disputes TO service_role;
+DROP POLICY IF EXISTS service_role_all_order_delivery_disputes ON public.order_delivery_disputes;
+CREATE POLICY service_role_all_order_delivery_disputes ON public.order_delivery_disputes
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+-- The order-triage RPC runs as the backend role and uses the existing private queue.
+DROP POLICY IF EXISTS service_role_all_pending_handoffs ON public.pending_handoffs;
+CREATE POLICY service_role_all_pending_handoffs ON public.pending_handoffs
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+
 CREATE TABLE IF NOT EXISTS public.order_triage_requests (
     conversation_id bigint NOT NULL REFERENCES public.conversations(id) ON DELETE CASCADE,
     request_id uuid NOT NULL,
@@ -1367,6 +1391,7 @@ DECLARE
     v_conversation public.conversations%ROWTYPE;
     v_claim public.order_triage_claims%ROWTYPE;
     v_order public.orders%ROWTYPE;
+    v_dispute public.order_delivery_disputes%ROWTYPE;
     v_target public.orders%ROWTYPE;
     v_receipt public.order_triage_requests%ROWTYPE;
     v_request jsonb := jsonb_build_object('revision', p_revision, 'action', p_action);
@@ -1384,6 +1409,9 @@ DECLARE
     v_line jsonb;
     v_current_lines jsonb;
     v_pre_shipment jsonb;
+    v_delivery_outcome text;
+    v_investigation_ticket bigint;
+    v_handoff_key uuid;
     v_accessory jsonb;
     v_quantity numeric;
     v_seen text[] := '{}';
@@ -1404,8 +1432,14 @@ BEGIN
     WHERE conversation_id = v_conversation.id AND customer_id = p_customer_id
     ORDER BY revision DESC LIMIT 1;
     IF v_claim.id IS NOT NULL THEN
-        SELECT * INTO STRICT v_order FROM public.orders
-        WHERE id = v_claim.order_id AND customer_id = p_customer_id FOR SHARE;
+        IF v_kind = 'resolve_delivery_dispute' THEN
+            -- Serialize the decision against fulfillment updates and other chats about this order.
+            SELECT * INTO STRICT v_order FROM public.orders
+            WHERE id = v_claim.order_id AND customer_id = p_customer_id FOR NO KEY UPDATE;
+        ELSE
+            SELECT * INTO STRICT v_order FROM public.orders
+            WHERE id = v_claim.order_id AND customer_id = p_customer_id FOR SHARE;
+        END IF;
         IF v_claim.step <> 'review' AND v_order.status <> v_claim.order_status THEN
             UPDATE public.order_triage_claims
             SET order_status = v_order.status, step = 'issue', issue = NULL, selected_lines = '[]',
@@ -1479,6 +1513,64 @@ BEGIN
             IF p_action->>'order_status' IS DISTINCT FROM v_order.status THEN
                 v_result := 'order_changed';
                 v_message := 'The order status changed. Choose from the updated options.';
+            END IF;
+        ELSIF v_kind = 'resolve_delivery_dispute' THEN
+            v_delivery_outcome := p_action->>'outcome';
+            IF v_claim.id IS NULL OR v_claim.id::text IS DISTINCT FROM p_action->>'claim_id'
+               OR v_claim.issue IS DISTINCT FROM 'delivery_dispute' OR v_claim.step <> 'review'
+               OR v_claim.completed_at IS NULL THEN
+                v_result := 'not_found';
+                v_message := 'This delivery claim is unavailable. Open Order help to check your order.';
+                EXIT transition;
+            END IF;
+            IF v_delivery_outcome IS NULL OR v_delivery_outcome NOT IN ('investigation', 'customer_received') THEN
+                v_result := 'invalid';
+                v_message := 'Choose whether to request an investigation or confirm that the parcel arrived.';
+                EXIT transition;
+            END IF;
+
+            SELECT * INTO v_dispute FROM public.order_delivery_disputes
+            WHERE order_id = v_order.id AND customer_id = p_customer_id;
+            IF v_dispute.status = 'customer_received' THEN
+                -- Receipt is terminal. Replayed or delayed requests can only observe it.
+                NULL;
+            ELSIF v_order.status <> 'delivered' THEN
+                v_result := 'order_changed';
+                v_message := 'The order is no longer marked delivered. Open Order help for current options.';
+                EXIT transition;
+            ELSIF v_delivery_outcome = 'investigation' AND v_dispute.status IS NULL THEN
+                INSERT INTO public.tickets (customer_id, order_id, subject, description, status, channel)
+                VALUES (p_customer_id, v_order.id, 'Delivery investigation',
+                        'The customer reports a missing parcel for an order marked delivered.', 'escalated', 'chat')
+                RETURNING id INTO v_investigation_ticket;
+
+                v_handoff_key := gen_random_uuid();
+                INSERT INTO public.pending_handoffs
+                    (customer_id, client_request_id, session_id, ticket_id, handoff_request_id, payload)
+                VALUES (p_customer_id, v_handoff_key, p_session_id, v_investigation_ticket, gen_random_uuid(),
+                        jsonb_build_object('claim_id', v_claim.id, 'source', 'delivery_dispute'));
+
+                INSERT INTO public.order_delivery_disputes
+                    (order_id, customer_id, origin_claim_id, status, ticket_id, handoff_key)
+                VALUES (v_order.id, p_customer_id, v_claim.id, 'investigation', v_investigation_ticket, v_handoff_key);
+            ELSIF v_delivery_outcome = 'customer_received' THEN
+                INSERT INTO public.order_delivery_disputes (order_id, customer_id, origin_claim_id, status)
+                VALUES (v_order.id, p_customer_id, v_claim.id, 'customer_received')
+                ON CONFLICT (order_id, customer_id) DO UPDATE
+                SET status = EXCLUDED.status, updated_at = clock_timestamp();
+
+                IF v_dispute.ticket_id IS NOT NULL THEN
+                    UPDATE public.tickets
+                    SET status = CASE WHEN status IN ('closed', 'closed_inactivity') THEN status ELSE 'closed' END,
+                        description = description || E'\n\nThe customer confirmed the parcel arrived.',
+                        updated_at = clock_timestamp()
+                    WHERE id = v_dispute.ticket_id AND customer_id = p_customer_id AND order_id = v_order.id;
+
+                    UPDATE public.pending_handoffs
+                    SET completed_at = clock_timestamp()
+                    WHERE customer_id = p_customer_id AND client_request_id = v_dispute.handoff_key
+                      AND ticket_id = v_dispute.ticket_id AND completed_at IS NULL;
+                END IF;
             END IF;
         ELSE
             v_issue := v_claim.issue;
@@ -1619,6 +1711,11 @@ BEGIN
             'issues', CASE WHEN v_claim.step = 'issue' THEN public.order_triage_issue_options(v_order.status) ELSE '[]'::jsonb END,
             'lines', v_lines, 'selected_lines', v_claim.selected_lines
         );
+        IF v_claim.issue = 'delivery_dispute' THEN
+            SELECT status INTO v_delivery_outcome FROM public.order_delivery_disputes
+            WHERE order_id = v_order.id AND customer_id = p_customer_id;
+            v_state := v_state || jsonb_build_object('delivery_resolution', COALESCE(v_delivery_outcome, 'awaiting_customer'));
+        END IF;
     END IF;
     RETURN jsonb_build_object('status', v_result, 'message', v_message, 'orders', v_orders,
                               'state', v_state, 'outcome', v_outcome)
@@ -1635,6 +1732,7 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$
     SELECT jsonb_build_object(
         'issue', claim.issue, 'completed_at', claim.completed_at,
         'order_status', o.status, 'order_date', o.order_date, 'delivered_at', o.delivered_at,
+        'delivery_resolution', dispute.status,
         'payment', CASE WHEN payment.id IS NOT NULL THEN jsonb_build_object(
             'status', payment.status, 'currency', payment.currency, 'amount', payment.amount::text
         ) END,
@@ -1656,6 +1754,8 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$
     FROM public.order_triage_claims claim
     JOIN public.conversations chat ON chat.id = claim.conversation_id AND chat.customer_id = claim.customer_id
     JOIN public.orders o ON o.id = claim.order_id AND o.customer_id = claim.customer_id
+    LEFT JOIN public.order_delivery_disputes dispute ON claim.issue = 'delivery_dispute'
+      AND dispute.order_id = o.id AND dispute.customer_id = claim.customer_id
     LEFT JOIN public.payment_records payment ON payment.order_id = o.id AND payment.customer_id = claim.customer_id
     WHERE claim.id = p_claim_id AND claim.customer_id = p_customer_id AND claim.step = 'review';
 $$;

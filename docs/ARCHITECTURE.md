@@ -208,9 +208,29 @@ minutes after purchase. An eligible customer can contact support. The app
 currently has no write for an order's shipping address or for a customer's
 saved address.
 
-The `ORDER MUTATION POLICY` migration is pending for hosted deployment. Install the updated schema section on existing
-databases. For the local demo, run
+The `ORDER MUTATION POLICY` and updated `ORDER TRIAGE` migrations are pending
+for the next hosted rollout. Apply both sections of `backend/scripts/schema.sql`
+before starting the updated application. For the local demo, run
 `python -m scripts.rebuild_demo --add-order-mutation-policy` from `backend`.
+
+## Delivered-but-missing orders
+
+Order help offers a delivery investigation or a receipt confirmation for a
+completed delivery dispute on an owned order marked delivered. This follows
+the claim-evidence policy for an absent parcel. A shipment in transit uses
+delivery-delay guidance.
+
+The order-triage transaction locks the order and rechecks ownership, status,
+and the active claim. One durable dispute outcome per owned order is shared
+across chats. An investigation creates an escalated Support Tickets entry and
+a pending handoff in the same transaction. Confirming receipt closes the
+recorded investigation, adds the customer's update to the ticket, and clears
+its queued handoff. Receipt confirmation is terminal. Conversation links and
+agent assignment remain independent of this outcome.
+
+Apply the additive `ORDER TRIAGE` section of `backend/scripts/schema.sql` to
+enable the workflow. For the local demo, run
+`python -m scripts.rebuild_demo --add-order-triage` from `backend`.
 
 ## Automatic claim-photo processing
 

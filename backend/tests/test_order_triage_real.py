@@ -435,8 +435,143 @@ def test_tables_and_rpc_are_service_only(triage_data, role):
         cur.execute(
             "SELECT has_table_privilege(%s, 'order_triage_claims', 'SELECT'), "
             "has_table_privilege(%s, 'order_triage_requests', 'SELECT'), "
+            "has_table_privilege(%s, 'order_delivery_disputes', 'SELECT'), "
             "has_function_privilege(%s, 'order_triage(bigint,text,uuid,bigint,jsonb)', 'EXECUTE'), "
             "has_function_privilege(%s, 'load_claim_assessment(bigint,uuid)', 'EXECUTE')",
-            (role, role, role, role),
+            (role, role, role, role, role),
         )
-        assert cur.fetchone() == (False, False, False, False)
+        assert cur.fetchone() == (False, False, False, False, False)
+
+
+@pytest.fixture
+def dispute_order(triage_data):
+    dsn, owner = triage_data["dsn"], triage_data["mira"]
+    with closing(psycopg2.connect(dsn)) as conn, conn.cursor() as cur:
+        with conn:
+            cur.execute(
+                """INSERT INTO orders (customer_id, product_id, order_date, status, shipped_at, delivered_at)
+                   SELECT customer_id, product_id, order_date, status, shipped_at, delivered_at FROM orders
+                   WHERE id = %s RETURNING id""",
+                (triage_data["d07"],),
+            )
+            order, = cur.fetchone()
+        try:
+            yield dsn, owner, order
+        finally:
+            with conn:
+                cur.execute("DELETE FROM tickets WHERE order_id = %s", (order,))
+                cur.execute("DELETE FROM orders WHERE id = %s", (order,))
+
+
+def dispute_chat(dsn, owner, order):
+    session = str(uuid4())
+    assert call_rpc(dsn, owner, session, request_action(
+        "select_order", order_id=order, order_status="delivered",
+    ))["status"] == "ok"
+    state = call_rpc(dsn, owner, session, request_action(
+        "select_issue", 1, issue="delivery_dispute",
+    ))["state"]
+    assert state["delivery_resolution"] in ("awaiting_customer", "investigation", "customer_received")
+    assert state["step"] == "review" and state["selected_lines"] == []
+    return session, state
+
+
+def resolution_request(state, outcome, key=None):
+    return request_action("resolve_delivery_dispute", state["revision"], key,
+                          claim_id=state["claim_id"], outcome=outcome)
+
+
+def test_investigation_reuses_one_ticket_and_receipt_closes_only_that_handoff(dispute_order):
+    dsn, owner, order = dispute_order
+    session, state = dispute_chat(dsn, owner, order)
+    request = resolution_request(state, "investigation")
+    with closing(psycopg2.connect(dsn)) as conn, conn.cursor() as cur:
+        with conn:
+            cur.execute("""INSERT INTO tickets (customer_id, order_id, subject, description, status)
+                           VALUES (%s, %s, 'Unrelated', 'Existing issue', 'in_progress') RETURNING id""",
+                        (owner, order))
+            unrelated, = cur.fetchone()
+            cur.execute("UPDATE conversations SET ticket_id = %s, escalated = TRUE WHERE session_id = %s",
+                        (unrelated, session))
+            cur.execute("""INSERT INTO pending_handoffs
+                           (customer_id, client_request_id, session_id, ticket_id, handoff_request_id)
+                           VALUES (%s, %s, %s, %s, %s)""",
+                        (owner, str(uuid4()), session, unrelated, str(uuid4())))
+        first = call_rpc(dsn, owner, session, request)
+        assert call_rpc(dsn, owner, session, request) == first
+        assert first["state"]["delivery_resolution"] == "investigation"
+        assert "ticket_id" not in first["state"]
+        assert call_rpc(dsn, owner, session, None)["state"] == first["state"]
+        second_session, second_state = dispute_chat(dsn, owner, order)
+        assert second_state["delivery_resolution"] == "investigation"
+        repeated = call_rpc(dsn, owner, second_session, resolution_request(second_state, "investigation"))
+        assert repeated["state"]["delivery_resolution"] == "investigation"
+        with conn:
+            cur.execute("SELECT ticket_id, origin_claim_id FROM order_delivery_disputes WHERE order_id = %s", (order,))
+            ticket, claim = cur.fetchone()
+            assert claim == state["claim_id"] and ticket != unrelated
+            cur.execute("SELECT status FROM tickets WHERE id = %s", (ticket,))
+            assert cur.fetchone() == ("escalated",)
+
+        received = resolution_request(second_state, "customer_received")
+        result = call_rpc(dsn, owner, second_session, received)
+        assert call_rpc(dsn, owner, second_session, received) == result
+        for replay in (request, resolution_request(state, "investigation")):
+            assert call_rpc(dsn, owner, session, replay)["state"]["delivery_resolution"] == "customer_received"
+        assert call_rpc(dsn, owner, session, None)["state"]["delivery_resolution"] == "customer_received"
+        with conn:
+            cur.execute("SELECT id, status, description FROM tickets WHERE order_id = %s ORDER BY id", (order,))
+            original, investigation = cur.fetchall()
+            assert original == (unrelated, "in_progress", "Existing issue")
+            assert investigation[:2] == (ticket, "closed")
+            assert investigation[2].count("The customer confirmed the parcel arrived.") == 1
+            cur.execute("SELECT ticket_id, completed_at IS NOT NULL FROM pending_handoffs "
+                        "WHERE session_id = %s ORDER BY ticket_id", (session,))
+            assert cur.fetchall() == [(unrelated, False), (ticket, True)]
+            cur.execute("SELECT ticket_id, escalated, ended_at FROM conversations WHERE session_id = %s", (session,))
+            assert cur.fetchone() == (unrelated, True, None)
+
+
+def test_opposite_decisions_in_two_chats_leave_receipt_terminal(dispute_order):
+    dsn, owner, order = dispute_order
+    sessions = [dispute_chat(dsn, owner, order) for _ in range(2)]
+    barrier = Barrier(2)
+
+    def choose(index):
+        session, state = sessions[index]
+        request = resolution_request(state, ("investigation", "customer_received")[index])
+        barrier.wait(timeout=5)
+        return call_rpc(dsn, owner, session, request)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requested, received = list(pool.map(choose, range(2)))
+    assert requested["state"]["delivery_resolution"] in ("investigation", "customer_received")
+    assert received["state"]["delivery_resolution"] == "customer_received"
+    for session, state in sessions:
+        delayed = call_rpc(dsn, owner, session, resolution_request(state, "investigation"))
+        assert delayed["state"]["delivery_resolution"] == "customer_received"
+    with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SELECT status FROM order_delivery_disputes WHERE order_id = %s", (order,))
+        assert cur.fetchall() == [("customer_received",)]
+        cur.execute("SELECT status FROM tickets WHERE order_id = %s", (order,))
+        assert cur.fetchall() == ([("closed",)] if requested["state"]["delivery_resolution"] == "investigation" else [])
+
+
+def test_dispute_rejects_another_owner_and_rechecks_delivery_state(triage_data, dispute_order):
+    dsn, owner, order = dispute_order
+    session, state = dispute_chat(dsn, owner, order)
+    for choice in ("investigation", "customer_received"):
+        denied = call_rpc(dsn, triage_data["asha"], session, resolution_request(state, choice))
+        assert denied == {"status": "not_found", "message": "Chat unavailable.", "state": None}
+    with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE orders SET status = 'shipped', delivered_at = NULL WHERE id = %s", (order,))
+    for choice in ("investigation", "customer_received"):
+        changed = call_rpc(dsn, owner, session, resolution_request(state, choice))
+        assert changed["status"] == "order_changed"
+        assert changed["state"]["order"]["status"] == "shipped"
+        assert changed["state"]["delivery_resolution"] == "awaiting_customer"
+    with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+        cur.execute("SELECT id FROM tickets WHERE order_id = %s", (order,))
+        assert cur.fetchall() == []
+        cur.execute("SELECT status FROM order_delivery_disputes WHERE order_id = %s", (order,))
+        assert cur.fetchall() == []

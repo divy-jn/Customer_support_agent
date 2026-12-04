@@ -485,6 +485,165 @@ async function staffPage(context) {
   return { staff, token: access_token };
 }
 
+async function openDeliveryDispute(page) {
+  const fixture = await page.request.post(`${backend}/api/test/e2e/delivery-order`);
+  expect(fixture.ok(), await fixture.text()).toBeTruthy();
+  const { order_id: orderId } = await fixture.json();
+  await startChat(page, { id: 3, name: "Mira", email: "demo03@example.test" });
+  const help = page.getByRole("region", { name: "Order help" });
+  await page.getByRole("button", { name: "Help with an order" }).click();
+  await help.getByRole("button", { name: `Order #${orderId} · delivered` }).click();
+  await help.getByRole("button", { name: "Marked delivered but not received" }).click();
+  await expect(help.getByRole("status")).toHaveText("Support can investigate the recorded delivery. You don’t need to send photos.");
+  await expect(help.getByRole("button", { name: "Upload photos" })).toHaveCount(0);
+  return { help, orderId };
+}
+
+async function deliveryTickets(request, token, orderId) {
+  const response = await request.get(`${backend}/api/v1/tickets`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(response.ok()).toBeTruthy();
+  return (await response.json()).filter((row) => row.order_id === orderId);
+}
+
+test("Mira requests a delivery investigation, restores it, and closes its staff ticket when the parcel arrives",
+  async ({ page, context }) => {
+    let investigateFrames = 0;
+    await page.routeWebSocket(/\/ws\/chat(?:\?|\/)/, (socket) => {
+      const server = socket.connectToServer();
+      socket.onMessage((message) => {
+        server.send(message);
+        if (JSON.parse(message).action?.outcome === "investigation") {
+          investigateFrames += 1;
+          // Simulate the same explicit request arriving twice.
+          server.send(message);
+        }
+      });
+    });
+    const { help, orderId } = await openDeliveryDispute(page);
+    await help.getByRole("button", { name: "Request delivery investigation" }).click();
+    await expect(help.getByRole("status")).toHaveText("Delivery investigation requested. Support will check the recorded delivery.");
+    expect(investigateFrames).toBe(1);
+    await expect(help.getByRole("button", { name: "Request delivery investigation" })).toHaveCount(0);
+    await page.reload();
+    await expect(help.getByRole("status")).toHaveText("Delivery investigation requested. Support will check the recorded delivery.");
+    await expect(page.getByRole("banner")).not.toContainText("joined the chat");
+
+    const { staff, token } = await staffPage(context);
+    const tickets = await deliveryTickets(page.request, token, orderId);
+    expect(tickets).toHaveLength(1);
+    const [ticket] = tickets;
+    expect(ticket).toMatchObject({ status: "escalated", subject: "Delivery investigation" });
+    const searchTicket = async () => {
+      await staff.getByPlaceholder("Ticket #").fill(String(ticket.id));
+      await staff.getByRole("button", { name: "Search", exact: true }).click();
+      await expect(staff.getByRole("heading", { name: `Ticket #${ticket.id}`, exact: true })).toBeVisible();
+    };
+    await staff.goto("/agent/tickets");
+    await searchTicket();
+    await expect(staff.getByText("The customer reports a missing parcel for an order marked delivered.")).toBeVisible();
+
+    await help.getByRole("button", { name: "I received it" }).click();
+    await expect(help.getByRole("status")).toHaveText("Thanks for confirming that your parcel arrived. This delivery claim is closed.");
+    await page.reload();
+    await expect(help.getByRole("status")).toHaveText("Thanks for confirming that your parcel arrived. This delivery claim is closed.");
+    await expect(help.getByRole("button", { name: "I received it" })).toHaveCount(0);
+    await searchTicket();
+    await expect(staff.getByText(/The customer confirmed the parcel arrived\./)).toBeVisible();
+    const closed = await deliveryTickets(page.request, token, orderId);
+    expect(closed).toHaveLength(1);
+    expect(closed[0]).toMatchObject({ id: ticket.id, status: "closed" });
+  });
+
+test("a delayed investigation from another tab cannot reopen Mira’s self-resolved delivery claim",
+  async ({ page, context }) => {
+    let sendHeldRequest;
+    let onHold;
+    const held = new Promise((resolve) => { onHold = resolve; });
+    await page.routeWebSocket(/\/ws\/chat(?:\?|\/)/, (socket) => {
+      const server = socket.connectToServer();
+      socket.onMessage((message) => {
+        if (JSON.parse(message).action?.outcome === "investigation") {
+          sendHeldRequest = () => server.send(message);
+          onHold();
+        } else {
+          server.send(message);
+        }
+      });
+    });
+    const { help, orderId } = await openDeliveryDispute(page);
+    const otherTab = await context.newPage();
+    await otherTab.goto("/chat");
+    const otherHelp = otherTab.getByRole("region", { name: "Order help" });
+    await expect(otherHelp.getByRole("button", { name: "I received it" })).toBeEnabled();
+    await help.getByRole("button", { name: "Request delivery investigation" }).click();
+    await held;
+    await otherHelp.getByRole("button", { name: "I received it" }).click();
+    await expect(otherHelp.getByRole("status")).toContainText("This delivery claim is closed.");
+    sendHeldRequest();
+    await expect(help.getByRole("status")).toContainText("This delivery claim is closed.");
+    await page.reload();
+    await expect(help.getByRole("status")).toContainText("This delivery claim is closed.");
+    const { token } = await staffPage(context);
+    expect(await deliveryTickets(page.request, token, orderId)).toEqual([]);
+  });
+
+test("delivery dispute rejects a different account and shows delivery-delay guidance if the order is now in transit",
+  async ({ page, browser }) => {
+    let miraClaimId;
+    page.on("websocket", (socket) => {
+      if (!/\/ws\/chat(?:\?|\/)/.test(socket.url())) return;
+      socket.on("framereceived", ({ payload }) => {
+        const reply = JSON.parse(payload);
+        if (reply.type === "order_triage" && reply.state?.issue === "delivery_dispute") {
+          miraClaimId = reply.state.claim_id;
+        }
+      });
+    });
+    const { help, orderId } = await openDeliveryDispute(page);
+    expect(miraClaimId).toBeTruthy();
+    const otherContext = await browser.newContext();
+    try {
+      const otherPage = await otherContext.newPage();
+      await otherPage.routeWebSocket(/\/ws\/chat(?:\?|\/)/, (socket) => {
+        const server = socket.connectToServer();
+        socket.onMessage((message) => {
+          const request = JSON.parse(message);
+          if (request.action?.kind === "resolve_delivery_dispute") {
+            request.action.claim_id = miraClaimId;
+            server.send(JSON.stringify(request));
+          } else {
+            server.send(message);
+          }
+        });
+      });
+      await startChat(otherPage, { id: 8, name: "Ravi", email: "demo08@example.test" });
+      const otherHelp = otherPage.getByRole("region", { name: "Order help" });
+      await otherPage.getByRole("button", { name: "Help with an order" }).click();
+      await otherHelp.getByRole("button", { name: /^Order #19 · delivered\b/ }).click();
+      await otherHelp.getByRole("button", { name: "Marked delivered but not received" }).click();
+      await otherHelp.getByRole("button", { name: "Request delivery investigation" }).click();
+      await expect(otherHelp.getByRole("alert")).toContainText("This delivery claim is unavailable.");
+    } finally {
+      await otherContext.close();
+    }
+
+    const changed = await page.request.post(`${backend}/api/test/e2e/delivery-order/${orderId}/in-transit`);
+    expect(changed.ok(), await changed.text()).toBeTruthy();
+    await help.getByRole("button", { name: "Request delivery investigation" }).click();
+    await expect(help.getByRole("alert")).toContainText("The order is no longer marked delivered.");
+    await expect(help.getByRole("status")).toContainText("Your parcel is still in transit.");
+    await expect(help.getByRole("button", { name: "Request delivery investigation" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Help with an order" }).click();
+    await help.getByRole("button", { name: `Order #${orderId} · shipped` }).click();
+    await help.getByRole("button", { name: "Delivery delay" }).click();
+    await expect(help.getByRole("status")).toContainText("Check tracking in Order help");
+    const login = await page.request.post(`${backend}/api/v1/auth/agent/dev-login`);
+    expect(login.ok()).toBeTruthy();
+    expect(await deliveryTickets(page.request, (await login.json()).access_token, orderId)).toEqual([]);
+  });
+
 async function finishEvidenceReview(request, receiptId, outcome) {
   const response = await request.post(`${backend}/api/test/e2e/staff-evidence/${receiptId}`, {
     params: { routing_outcome: outcome },

@@ -478,6 +478,40 @@ def claim_photo_receipt_count(claim_id: uuid.UUID):
     return {"count": count}
 
 
+@app.post("/api/test/e2e/delivery-order")
+def create_delivery_order():
+    """Create an isolated copy of Mira's delivered order for the browser dispute cases."""
+    if demo_gateway is None:
+        raise HTTPException(503, "Configure the disposable demo gateway first.")
+    target = validate_demo_database_url(settings.database_dsn)
+    with closing(_connect_validated_target(target)) as conn, conn, conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO public.orders
+                   (customer_id, product_id, order_date, status, shipped_at, delivered_at, tracking_number)
+               SELECT customer_id, product_id, order_date, status, shipped_at, delivered_at, %s
+               FROM public.orders WHERE id = 7 AND customer_id = 3 RETURNING id""",
+            (f"DELIVERY-E2E-{uuid.uuid4()}",),
+        )
+        order, = cur.fetchone()
+    return {"order_id": order}
+
+
+@app.post("/api/test/e2e/delivery-order/{order_id}/in-transit")
+def move_test_order_in_transit(order_id: int):
+    if demo_gateway is None:
+        raise HTTPException(503, "Configure the disposable demo gateway first.")
+    target = validate_demo_database_url(settings.database_dsn)
+    with closing(_connect_validated_target(target)) as conn, conn, conn.cursor() as cur:
+        cur.execute(
+            """UPDATE public.orders SET status = 'shipped', delivered_at = NULL
+               WHERE id = %s AND customer_id = 3 AND tracking_number LIKE 'DELIVERY-E2E-%%'""",
+            (order_id,),
+        )
+        if cur.rowcount != 1:
+            raise HTTPException(404, "No matching disposable order.")
+    return {"status": "shipped"}
+
+
 
 @app.post("/api/test/e2e/staff-evidence/{receipt_id}")
 def prepare_staff_evidence(
