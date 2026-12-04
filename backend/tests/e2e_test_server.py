@@ -190,7 +190,7 @@ class MockQuery:
 
 class MockSupabase:
     def table(self, name):
-        if demo_gateway is not None and name == "conversations":
+        if demo_gateway is not None and name in {"conversations", "tickets"}:
             return demo_gateway.table(name)
         return MockQuery(name)
 
@@ -468,6 +468,60 @@ def claim_photo_receipt_count(claim_id: uuid.UUID):
         ) from exc
     return {"count": count}
 
+
+
+@app.post("/api/test/e2e/staff-evidence/{receipt_id}")
+def prepare_staff_evidence(receipt_id: uuid.UUID, complete: bool = False):
+    """Attach a real D07 upload to the seeded ticket and optionally complete its check fixtures."""
+    if demo_gateway is None:
+        raise HTTPException(503, "Configure the disposable demo gateway first.")
+    from psycopg2.extras import Json
+    from app import claim_photo_authenticity, claim_photo_verification, claim_photo_vision
+
+    dsn = settings.database_dsn
+    target = validate_demo_database_url(dsn)
+    with closing(_connect_validated_target(target)) as conn, conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT ticket.id, chat.id, chat.session_id
+               FROM public.claim_photo_receipts receipt
+               JOIN public.order_triage_claims claim ON claim.id = receipt.claim_id
+               JOIN public.conversations chat ON chat.id = claim.conversation_id
+               JOIN public.tickets ticket ON ticket.order_id = claim.order_id AND ticket.customer_id = claim.customer_id
+               WHERE receipt.id = %s AND claim.order_id = 7 AND claim.customer_id = 3
+                 AND ticket.subject = 'Ear tips missing'""",
+            (str(receipt_id),),
+        )
+        match = cur.fetchone()
+        if match is None:
+            raise HTTPException(404, "No disposable D07 receipt matches the test fixture.")
+        ticket_id, chat_id, session_id = match
+        cur.execute("UPDATE public.conversations SET ticket_id = %s WHERE id = %s", (ticket_id, chat_id))
+        cur.execute("SELECT id FROM public.tickets WHERE order_id = 5 AND subject = 'Tracking a dispatched phone'")
+        empty_ticket_id, = cur.fetchone()
+        if complete:
+            findings = {
+                "product_model": {"status": "supported", "observation": "Photo 1 shows the BassBuds TWS label.",
+                                  "photo_positions": [1]},
+                "reported_issue": {"status": "inconclusive", "observation": "The ear tips are outside the frame.",
+                                   "photo_positions": [1]},
+                "invoice_label": {"status": "inconclusive", "observation": "No packing slip is visible.",
+                                  "photo_positions": []},
+            }
+            cur.execute(
+                """INSERT INTO public.claim_photo_vision_checks
+                   (analysis_version, receipt_id, model_id, status, completed_at, findings)
+                   VALUES (%s, %s, 'e2e-fake-vision', 'complete', clock_timestamp(), %s)
+                   ON CONFLICT (analysis_version, receipt_id) DO NOTHING""",
+                (claim_photo_vision.ANALYSIS_VERSION, str(receipt_id), Json(findings)),
+            )
+    if complete:
+        fingerprint = claim_photo_verification.run_batch(dsn, batch_size=100)
+        authenticity = claim_photo_authenticity.run_batch(
+            dsn, claim_photo_authenticity.LocalMetadataDetector(), batch_size=100,
+        )
+        if fingerprint.failed or authenticity.failed:
+            raise HTTPException(503, "The disposable D07 checks could not be completed.")
+    return {"ticket_id": ticket_id, "session_id": session_id, "empty_ticket_id": empty_ticket_id}
 
 
 @app.post("/api/test/e2e/reset")

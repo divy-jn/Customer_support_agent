@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { SkeletonTable } from "../../components/LoadingSkeleton";
 import EmptyState from "../../components/EmptyState";
+import ClaimEvidencePanel from "../../components/ClaimEvidencePanel";
 import { useToast } from "../../components/Toast";
 import { API_BASE } from "../../lib/api";
 import { agentFetch } from "../../lib/agent-auth";
@@ -29,6 +30,7 @@ export default function TicketsPage() {
   const [updatingTicketId, setUpdatingTicketId] = useState(null);
   const { toast, ToastContainer } = useToast();
   const pendingRequestsRef = useRef({});
+  const searchRequestRef = useRef(null);
 
   const fetchTickets = useCallback(async () => {
     try {
@@ -50,21 +52,30 @@ export default function TicketsPage() {
     (async () => {
       await fetchTickets();
     })();
+    return () => searchRequestRef.current?.abort();
   }, [fetchTickets]);
+
+  const selectTicket = (ticket) => {
+    searchRequestRef.current?.abort();
+    setSelectedTicket(ticket);
+  };
 
   const searchTicket = async (e) => {
     e.preventDefault();
     if (!searchId.trim()) return;
+    selectTicket(null);
+    const controller = new AbortController();
+    searchRequestRef.current = controller;
     try {
-      const res = await agentFetch(`${API_BASE}/api/v1/tickets/${searchId}`);
+      const res = await agentFetch(`${API_BASE}/api/v1/tickets/${searchId}`, { signal: controller.signal });
       if (res.ok) {
         const data = await res.json();
-        setSelectedTicket(data);
-      } else {
+        if (!controller.signal.aborted) setSelectedTicket(data);
+      } else if (!controller.signal.aborted) {
         toast(`Ticket #${searchId} not found`, "error");
       }
     } catch {
-      toast("Failed to connect to server", "error");
+      if (!controller.signal.aborted) toast("Failed to connect to server", "error");
     }
   };
 
@@ -191,7 +202,7 @@ export default function TicketsPage() {
               <div className="flex items-center justify-between">
                 <h3 className="text-lg font-semibold">Ticket #{selectedTicket.id}</h3>
                 <button
-                  onClick={() => setSelectedTicket(null)}
+                  onClick={() => selectTicket(null)}
                   className="text-[var(--text-muted)] hover:text-[var(--text-primary)] text-sm"
                 >
                   ✕ Close
@@ -239,6 +250,7 @@ export default function TicketsPage() {
                   <p className="text-sm text-emerald-400">{selectedTicket.resolution}</p>
                 </div>
               )}
+              <ClaimEvidencePanel key={selectedTicket.id} ticketId={selectedTicket.id} />
             </div>
           )}
         </div>
@@ -270,11 +282,19 @@ export default function TicketsPage() {
                 {filteredTickets.map((ticket, i) => (
                   <tr
                     key={ticket.id || i}
-                    onClick={() => setSelectedTicket(ticket)}
+                    onClick={() => selectTicket(ticket)}
                     className="border-b border-[var(--border)]/50 cursor-pointer hover:bg-[var(--bg-input)] transition-colors"
                   >
                     <td className="px-5 py-3 text-sm font-mono text-[var(--accent-hover)]">#{ticket.id}</td>
-                    <td className="px-5 py-3 text-sm max-w-[250px] truncate">{ticket.subject}</td>
+                    <td className="px-5 py-3 text-sm">
+                      <button
+                        type="button"
+                        className="max-w-56 truncate text-left hover:underline"
+                        onClick={(event) => { event.stopPropagation(); selectTicket(ticket); }}
+                      >
+                        {ticket.subject}
+                      </button>
+                    </td>
                     <td className="px-5 py-3 text-sm capitalize text-[var(--text-secondary)]">{ticket.type?.replace("_", " ")}</td>
                     <td className="px-5 py-3">
                       <select

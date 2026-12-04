@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import EmptyState from "../../components/EmptyState";
+import { SessionClaimEvidence } from "../../components/ClaimEvidencePanel";
 import { useToast } from "../../components/Toast";
 import { API_BASE, WS_BASE } from "../../lib/api";
 import { signOutIfCurrent } from "../../lib/supabase-auth";
@@ -237,11 +238,11 @@ export default function LiveSessionsPage() {
   };
 
   return (
-    <div className="h-screen flex page-enter">
+    <div className="flex min-h-screen flex-col lg:h-screen lg:flex-row page-enter">
       <ToastContainer />
 
       {/* Sessions List */}
-      <div className="w-80 border-r border-[var(--border)] flex flex-col bg-[var(--bg-secondary)]">
+      <div className="flex max-h-52 w-full shrink-0 flex-col border-b border-[var(--border)] bg-[var(--bg-secondary)] lg:max-h-none lg:w-80 lg:border-b-0 lg:border-r">
         <div className="p-4 border-b border-[var(--border)]">
           <h3 className="text-sm font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
             Live Sessions
@@ -298,7 +299,7 @@ export default function LiveSessionsPage() {
       </div>
 
       {/* Session Detail / Chat Monitor */}
-      <div className="flex-1 flex flex-col">
+      <div className="flex min-w-0 flex-1 flex-col">
         {!selectedSession ? (
           <div className="flex-1 flex items-center justify-center text-[var(--text-muted)]">
             <EmptyState
@@ -356,6 +357,13 @@ export default function LiveSessionsPage() {
                 </button>
               )}
             </div>
+
+            <details key={selectedSession.session_id} className="max-h-[55vh] shrink-0 overflow-y-auto border-b border-[var(--border)] px-4 py-2">
+              <summary className="cursor-pointer text-sm font-medium">Ticket evidence</summary>
+              <div className="py-2">
+                <SessionClaimEvidence key={selectedSession.session_id} sessionId={selectedSession.session_id} />
+              </div>
+            </details>
 
             {/* Messages */}
             <div className="flex-1 overflow-y-auto px-6 py-4 space-y-3">

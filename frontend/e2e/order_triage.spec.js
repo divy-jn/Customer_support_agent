@@ -289,3 +289,195 @@ test("D19 directs the customer to specialist review while the payment is pending
   await expect(help.getByRole("button", { name: "Upload photos", exact: true })).toHaveCount(0);
   await expect(help.getByText("Photos received", { exact: true })).toHaveCount(0);
 });
+
+async function fixturePhoto(page) {
+  const base64 = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 800;
+    canvas.height = 600;
+    const color = crypto.getRandomValues(new Uint8Array(3));
+    const context = canvas.getContext("2d");
+    context.fillStyle = `rgb(${color.join(",")})`;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  return { name: "d07-evidence.png", mimeType: "image/png", buffer: Buffer.from(base64, "base64") };
+}
+
+async function uploadStaffJourneyReceipt(page, help) {
+  await help.getByLabel("Choose photos").setInputFiles(await fixturePhoto(page));
+  const posted = page.waitForResponse((response) =>
+    photoEndpoint.test(response.url()) && response.request().method() === "POST");
+  await help.getByRole("button", { name: "Submit photos" }).click();
+  const response = await posted;
+  expect(response.ok()).toBeTruthy();
+  await expect(help.getByText("Photos received", { exact: true })).toBeVisible();
+  const { receipt_id } = await response.json();
+  return { receiptId: receipt_id, uploadUrl: response.url() };
+}
+
+async function prepareStaffEvidence(request, receiptId, complete = false) {
+  const response = await request.post(`${backend}/api/test/e2e/staff-evidence/${receiptId}`, { params: { complete } });
+  expect(response.ok(), `Staff evidence fixture failed: ${await response.text()}`).toBeTruthy();
+  return response.json();
+}
+
+async function staffPage(context) {
+  const staff = await context.newPage();
+  const login = await staff.request.post(`${backend}/api/v1/auth/agent/dev-login`);
+  expect(login.ok()).toBeTruthy();
+  const { access_token } = await login.json();
+  await staff.addInitScript((token) => {
+    localStorage.setItem("intellisupport_staff_app_jwt", token);
+    localStorage.setItem("intellisupport_staff_role", "agent");
+  }, access_token);
+  return { staff, token: access_token };
+}
+
+test("Mira's live ticket shows D07 photo evidence without entering a receipt ID", async ({ page, context }) => {
+  const help = await openD07(page);
+  const { receiptId } = await uploadStaffJourneyReceipt(page, help);
+  const { ticket_id, session_id, empty_ticket_id } = await prepareStaffEvidence(page.request, receiptId);
+  const { staff, token } = await staffPage(context);
+  const customerToken = await page.evaluate(() => localStorage.getItem("intellisupport_customer_app_jwt"));
+  const listPath = `/api/v1/tickets/${ticket_id}/photo-receipts`;
+  const wrongPath = `/api/v1/tickets/${empty_ticket_id}/photo-receipts/${receiptId}`;
+  const thumbnailSuffix = "/photos/1/thumbnail";
+
+  await staff.goto("/agent/sessions");
+  await staff.getByRole("button", { name: new RegExp(session_id.slice(0, 8)) }).click();
+  await staff.getByText("Ticket evidence", { exact: true }).click();
+  await expect(staff.getByText(`Ticket #${ticket_id}`, { exact: true })).toBeVisible();
+  const panel = staff.getByRole("region", { name: "Claim evidence" });
+  await expect(panel.getByText("Some checks are pending.")).toBeVisible();
+  await prepareStaffEvidence(page.request, receiptId, true);
+  await panel.getByRole("button", { name: "Refresh evidence" }).click();
+  await expect(panel.getByText("Needs review", { exact: true })).toBeVisible();
+  await expect(panel.getByText(/Review priority\s*0\s*\/ 100/)).toBeVisible();
+  await expect(panel.getByText(/supports the BassBuds TWS model.*missing the claimed ear tips/)).toBeVisible();
+  await panel.getByText("Vision findings", { exact: true }).click();
+  await expect(panel.getByText("Photo 1 shows the BassBuds TWS label.")).toBeVisible();
+  const thumbnail = staff.waitForResponse((response) => response.url().includes(listPath)
+    && response.url().endsWith(thumbnailSuffix));
+  await panel.locator("summary").filter({ hasText: /^Photo 1$/ }).click();
+  expect((await thumbnail).headers()["cache-control"]).toBe("private, no-store");
+  const image = panel.getByRole("img", { name: "Photo 1 thumbnail" });
+  await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate((node) => node.naturalWidth)).toBe(480);
+
+  for (const path of [listPath, `${listPath}/${receiptId}/report`, `${listPath}/${receiptId}${thumbnailSuffix}`]) {
+    const denied = await staff.request.get(backend + path, { headers: { Authorization: `Bearer ${customerToken}` } });
+    expect(denied.status()).toBe(401);
+  }
+  for (const suffix of ["/report", thumbnailSuffix]) {
+    const wrong = await staff.request.get(backend + wrongPath + suffix, { headers: { Authorization: `Bearer ${token}` } });
+    expect(wrong.status()).toBe(404);
+  }
+});
+
+test("staff can review earlier submissions, retry a failed report, and switch tickets during a slow read", async ({ page, context }) => {
+  const help = await openD07(page);
+  const { receiptId, uploadUrl } = await uploadStaffJourneyReceipt(page, help);
+  const customerToken = await page.evaluate(() => localStorage.getItem("intellisupport_customer_app_jwt"));
+  const extra = await page.request.post(uploadUrl, {
+    headers: { Authorization: `Bearer ${customerToken}`, "Idempotency-Key": crypto.randomUUID() },
+    multipart: { photos: await fixturePhoto(page) },
+  });
+  expect(extra.ok(), await extra.text()).toBeTruthy();
+  const latest = (await extra.json()).receipt_id;
+  const { ticket_id } = await prepareStaffEvidence(page.request, latest, true);
+  await prepareStaffEvidence(page.request, receiptId, true);
+  const { staff } = await staffPage(context);
+  const earlierReport = `**/tickets/${ticket_id}/photo-receipts/${receiptId}/report`;
+  await staff.route(earlierReport, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await staff.goto("/agent/tickets");
+  await staff.getByRole("button", { name: "Ear tips missing" }).click();
+  const panel = staff.getByRole("region", { name: "Claim evidence" });
+  const submissions = panel.getByLabel("Photo submission");
+  await expect(submissions).toHaveValue(latest);
+  await submissions.selectOption(receiptId);
+  await expect(panel.getByRole("alert")).toHaveText("Could not load the evidence report. Refresh evidence to retry.");
+  await panel.getByRole("button", { name: "Refresh evidence" }).click();
+  await expect(submissions).toHaveValue(receiptId);
+  await expect(panel.getByText("Needs review", { exact: true })).toBeVisible();
+
+  let release;
+  let signalHeld;
+  let signalFinished;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const held = new Promise((resolve) => { signalHeld = resolve; });
+  const finished = new Promise((resolve) => { signalFinished = resolve; });
+  await staff.route(earlierReport, async (route) => {
+    try {
+      const real = await route.fetch();
+      signalHeld();
+      await gate;
+      await route.fulfill({ response: real });
+    } catch {
+      // Switching tickets aborts the old browser request.
+    } finally {
+      signalFinished();
+    }
+  }, { times: 1 });
+  try {
+    await panel.getByRole("button", { name: "Refresh evidence" }).click();
+    await held;
+    await staff.getByRole("button", { name: "Tracking a dispatched phone" }).click();
+    await expect(panel.getByText("No photos have been submitted for this ticket.")).toBeVisible();
+    release();
+    await finished;
+    await expect(panel.getByText("No photos have been submitted for this ticket.")).toBeVisible();
+    await expect(panel.locator("summary").filter({ hasText: /^Photo 1$/ })).toHaveCount(0);
+    await expect(panel.getByText(/BassBuds/)).toHaveCount(0);
+  } finally {
+    release();
+  }
+});
+
+for (const failLookup of [false, true]) {
+  test(`staff refresh discovers a D07 ticket linked after opening Live Sessions (${failLookup ? "failed lookup" : "no ticket"})`, async ({ page, context }) => {
+    const help = await openD07(page);
+    const { receiptId } = await uploadStaffJourneyReceipt(page, help);
+    const { staff, token } = await staffPage(context);
+    const sessions = await staff.request.get(`${backend}/api/v1/dashboard/sessions`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(sessions.ok()).toBeTruthy();
+    const miraSessions = (await sessions.json()).active_sessions.filter((session) => session.customer_id === 3);
+    expect(miraSessions).toHaveLength(1);
+    const { session_id } = miraSessions[0];
+    const ticketLookup = `**/api/v1/dashboard/sessions/${session_id}/ticket`;
+    if (failLookup) {
+      await staff.route(ticketLookup, (route) => route.fulfill({ status: 503 }), { times: 1 });
+    }
+
+    await staff.goto("/agent/sessions");
+    await staff.getByRole("button", { name: new RegExp(session_id.slice(0, 8)) }).click();
+    await staff.getByText("Ticket evidence", { exact: true }).click();
+    const panel = staff.getByRole("region", { name: "Claim evidence" });
+    const refresh = panel.getByRole("button", { name: "Refresh evidence" });
+    if (failLookup) {
+      await expect(panel.getByRole("alert")).toHaveText("Could not load the linked ticket. Refresh evidence to retry.");
+    } else {
+      await expect(panel.getByText("No ticket is linked to this session.")).toBeVisible();
+    }
+    await expect(refresh).toBeEnabled();
+    await expect(panel.getByLabel("Photo submission")).toHaveCount(0);
+
+    const { ticket_id, empty_ticket_id } = await prepareStaffEvidence(page.request, receiptId, true);
+    await refresh.click();
+    await expect(panel.getByText(`Ticket #${ticket_id}`, { exact: true })).toBeVisible();
+    await expect(panel.getByLabel("Photo submission")).toHaveValue(receiptId);
+    await expect(panel.getByText("Needs review", { exact: true })).toBeVisible();
+    await expect(panel.getByText(/supports the BassBuds TWS model.*missing the claimed ear tips/)).toBeVisible();
+    await expect(panel.getByRole("alert")).toHaveCount(0);
+
+    // Simulate a changed session link. The next ticket's receipt list still comes from the backend.
+    await staff.route(ticketLookup, (route) => route.fulfill({ json: { ticket_id: empty_ticket_id } }), { times: 1 });
+    await refresh.click();
+    await expect(panel.getByText(`Ticket #${empty_ticket_id}`, { exact: true })).toBeVisible();
+    await expect(panel.getByText("No photos have been submitted for this ticket.")).toBeVisible();
+    await expect(panel.getByLabel("Photo submission")).toHaveCount(0);
+    await expect(panel.getByText(/BassBuds|ear tips/)).toHaveCount(0);
+  });
+}

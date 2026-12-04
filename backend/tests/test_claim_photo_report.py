@@ -1,12 +1,14 @@
 """Integration coverage for private staff reports and their additive schema."""
 
 from contextlib import closing
+from io import BytesIO
 import json
 import os
 from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from PIL import ExifTags, Image
 import psycopg2
 import pytest
 
@@ -304,3 +306,68 @@ def test_ticket_order_can_disambiguate_completed_claims_in_the_same_chat(test_po
     with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
         cur.execute("UPDATE public.tickets SET order_id = %s WHERE id = %s", (order, ticket))
     assert client.get(_path(ticket, receipt), headers=headers).status_code == 200
+
+
+def test_staff_receipt_list_and_thumbnail_share_ticket_and_role_scope(test_postgres_dsn, claims):
+    dsn = test_postgres_dsn
+    metadata = Image.Exif()
+    metadata[ExifTags.Base.ImageDescription] = "private description"
+    with BytesIO() as buffer, Image.new("RGB", (960, 720), "blue") as image:
+        image.save(buffer, "JPEG", exif=metadata)
+        original = buffer.getvalue()
+    ticket, receipt = _receipt(dsn, claims[0], original)
+    with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+        wrong_ticket = _ticket(cur, claims[1])
+        earlier_receipt, = _row(
+            cur, """INSERT INTO public.claim_photo_receipts
+                           (claim_id, evidence_step, request_id, content_digest, attempt, photo_count, received_at)
+                       SELECT claim_id, evidence_step, %s, content_digest, 2, 1, received_at - interval '1 minute'
+                       FROM public.claim_photo_receipts WHERE id = %s RETURNING id""",
+            (str(uuid4()), receipt),
+        )
+    client = TestClient(app)
+    staff = _auth(1, "agent")
+    customer = _auth(claims[0][0])
+    list_path = f"/api/v1/tickets/{ticket}/photo-receipts"
+    image_path = f"{list_path}/{receipt}/photos/1/thumbnail"
+    wrong_path = f"/api/v1/tickets/{wrong_ticket}/photo-receipts"
+
+    catalog = client.get(list_path, headers=staff)
+    assert catalog.status_code == 200 and catalog.headers["Cache-Control"] == "private, no-store"
+    listed = catalog.json()
+    assert [item["receipt_id"] for item in listed] == [receipt, earlier_receipt]
+    assert all(set(item) == {"receipt_id", "attempt", "photo_count", "received_at"} for item in listed)
+    assert client.get(wrong_path, headers=staff).json() == []
+
+    thumbnail = client.get(image_path, headers=staff)
+    assert thumbnail.status_code == 200
+    assert thumbnail.headers["content-type"] == "image/jpeg"
+    assert thumbnail.headers["Cache-Control"] == "private, no-store"
+    assert thumbnail.headers["X-Content-Type-Options"] == "nosniff"
+    assert len(thumbnail.content) <= 192 * 1024 and thumbnail.content != original
+    assert b"private description" not in thumbnail.content
+    with Image.open(BytesIO(thumbnail.content)) as jpeg:
+        assert jpeg.size == (480, 360) and not jpeg.getexif()
+    for path in (list_path, image_path):
+        assert client.get(path, headers=customer).status_code == 401
+        assert client.get(path).status_code == 401
+    for path in (_path(wrong_ticket, receipt), f"{wrong_path}/{receipt}/photos/1/thumbnail",
+                 f"{list_path}/{receipt}/photos/2/thumbnail", f"{list_path}/{uuid4()}/photos/1/thumbnail"):
+        assert client.get(path, headers=staff).status_code == 404
+    assert client.get(f"{list_path}/{receipt}/photos/5/thumbnail", headers=staff).status_code == 422
+
+
+def test_staff_session_ticket_lookup_uses_durable_link(test_postgres_dsn, claims):
+    dsn = test_postgres_dsn
+    ticket, _ = _receipt(dsn, claims[0], _image_data())
+    session, = _rows(
+        dsn, """SELECT chat.session_id FROM public.conversations chat
+                JOIN public.order_triage_claims claim ON chat.id = claim.conversation_id
+                WHERE claim.id = %s""", (claims[0][1],),
+    )
+    path = f"/api/v1/dashboard/sessions/{session['session_id']}/ticket"
+    client = TestClient(app)
+    assert client.get(path, headers=_auth(claims[0][0])).status_code == 401
+    result = client.get(path, headers=_auth(1, "agent"))
+    assert result.status_code == 200 and result.json() == {"ticket_id": ticket}
+    assert result.headers["Cache-Control"] == "private, no-store"
