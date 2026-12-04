@@ -2,9 +2,16 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { API_BASE } from "../lib/api";
-import { getPortalToken } from "../lib/supabase-auth";
+import { getPortalToken, subscribeToAuth } from "../lib/supabase-auth";
 
 const MiB = 1024 ** 2;
+const PROGRESS_POLL_MS = 2000;
+const PROGRESS_MAX_BACKOFF_MS = 30000;
+const progressLabels = {
+  received: "Photos received",
+  reviewing: "Reviewing your photos",
+  review_complete: "Photo review complete",
+};
 const acceptedTypes = ["image/jpeg", "image/png"];
 const buttonClass = "rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 text-sm hover:border-indigo-500 disabled:opacity-50";
 const pickerClass = `${buttonClass} inline-block cursor-pointer peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-indigo-500 peer-disabled:opacity-50`;
@@ -24,17 +31,79 @@ function isReceipt(body) {
   return body?.status === "photos_received" && typeof body.receipt_id === "string" && Boolean(body.receipt_id);
 }
 
-async function readReceipt(url, token, signal, requestKey) {
+function readCustomerPhoto(url, token, signal, requestKey) {
   const headers = { Authorization: `Bearer ${token}` };
   if (requestKey) headers["Idempotency-Key"] = requestKey;
-  const response = await fetch(url, {
+  return fetch(url, {
     headers,
     cache: "no-store",
     signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   });
+}
+
+async function readReceipt(url, token, signal, requestKey) {
+  const response = await readCustomerPhoto(url, token, signal, requestKey);
   if (!response.ok) return null;
   const body = await response.json();
   return isReceipt(body) ? body : null;
+}
+
+function useReceiptProgress(claimId, receiptId, token) {
+  const [confirmed, setConfirmed] = useState(null);
+
+  useEffect(() => {
+    if (!receiptId || !token) return;
+    const url = `${API_BASE}/api/v1/claims/${encodeURIComponent(claimId)}/photo-receipts/${encodeURIComponent(receiptId)}/processing-status`;
+    const controller = new AbortController();
+    let timer;
+    let lastStatus = "received";
+    let retryDelay = PROGRESS_POLL_MS;
+    const current = () => !controller.signal.aborted && getPortalToken("customer") === token;
+    const unsubscribe = subscribeToAuth(() => {
+      if (!current()) stop();
+    });
+
+    function stop() {
+      unsubscribe();
+      controller.abort();
+      clearTimeout(timer);
+    }
+
+    async function poll() {
+      if (!current()) return stop();
+      let delay = PROGRESS_POLL_MS;
+      try {
+        const response = await readCustomerPhoto(url, token, controller.signal);
+        if (!current()) return stop();
+        if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+          return stop();
+        }
+        if (!response.ok) throw new Error("Photo progress is temporarily unavailable.");
+        const body = await response.json();
+        if (!current()) return stop();
+        if (body?.receipt_id !== receiptId || !Object.hasOwn(progressLabels, body.processing_status)) {
+          throw new Error("Invalid photo progress response.");
+        }
+        if (body.processing_status !== lastStatus) {
+          lastStatus = body.processing_status;
+          setConfirmed({ claimId, receiptId, token, status: lastStatus });
+        }
+        if (lastStatus === "review_complete") return stop();
+        retryDelay = PROGRESS_POLL_MS;
+      } catch {
+        if (!current()) return stop();
+        delay = retryDelay;
+        retryDelay = Math.min(retryDelay * 2, PROGRESS_MAX_BACKOFF_MS);
+      }
+      timer = setTimeout(poll, delay);
+    }
+
+    void poll();
+    return stop;
+  }, [claimId, receiptId, token]);
+
+  return confirmed && confirmed.claimId === claimId && confirmed.receiptId === receiptId && confirmed.token === token
+    ? progressLabels[confirmed.status] : progressLabels.received;
 }
 
 export default function ClaimPhotoUpload({ claimId, token, eligible }) {
@@ -54,6 +123,7 @@ export default function ClaimPhotoUpload({ claimId, token, eligible }) {
   const url = `${API_BASE}/api/v1/claims/${encodeURIComponent(claimId)}/photos`;
   const { files, key } = selection;
   const invalid = selectionError(files);
+  const progressLabel = useReceiptProgress(claimId, receipt?.receipt_id, token);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -180,7 +250,7 @@ export default function ClaimPhotoUpload({ claimId, token, eligible }) {
         </>
       )}
       <p role="status" className="text-sm font-semibold">
-        {receipt ? "Photos received" : uploading ? "Uploading…" : ""}
+        {receipt ? progressLabel : uploading ? "Uploading…" : ""}
       </p>
     </div>
   );

@@ -1,7 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { errors, expect, test } from "@playwright/test";
 
 const backend = "http://127.0.0.1:8002";
 const photoEndpoint = /\/api\/v1\/claims\/([^/]+)\/photos$/;
+const progressEndpoint = /\/api\/v1\/claims\/([^/]+)\/photo-receipts\/([^/]+)\/processing-status$/;
 const validPhoto = {
   name: "packaging.png",
   mimeType: "image/png",
@@ -41,6 +42,10 @@ async function startChat(page, customer) {
 
 async function openD07(page, { verifyClaimRestore = false } = {}) {
   await startChat(page, { id: 3, name: "Mira", email: "demo03@example.test" });
+  return selectD07Evidence(page, { verifyClaimRestore });
+}
+
+async function selectD07Evidence(page, { verifyClaimRestore = false } = {}) {
   const help = page.getByRole("region", { name: "Order help" });
   await page.getByRole("button", { name: "Help with an order" }).click();
   await help.getByRole("button", { name: /Order #7 .*BassBuds TWS, USB-C Ethernet Hub/ }).click();
@@ -168,8 +173,10 @@ test("Mira retries the same ordered batch and recovers a committed receipt after
     const recoveredPromise = page.waitForResponse((response) =>
       response.url() === posts[1].url() && response.request().method() === "GET" &&
       response.request().headers()["idempotency-key"] === keys[1]);
+    const recoveredProgress = page.waitForRequest(progressEndpoint);
     release();
     expect(await (await recoveredPromise).json()).toEqual(committed);
+    expect((await recoveredProgress).url().match(progressEndpoint)[2]).toBe(committed.receipt_id);
     await expect(help.getByText("Photos received", { exact: true })).toBeVisible();
     expect(posts).toHaveLength(2);
     await expectReceiptCount(page.request, posts[1].url().match(photoEndpoint)[1], 1);
@@ -215,6 +222,10 @@ test("concurrent D07 tabs recover only their own photo batch", async ({ page, co
   let interruptB;
   const holdB = new Promise((resolve) => { interruptB = resolve; });
   let bPosts = 0;
+  const bProgressRequests = [];
+  tabB.on("request", (request) => {
+    if (progressEndpoint.test(request.url())) bProgressRequests.push(request.url());
+  });
   await tabB.route(photoEndpoint, async (route) => {
     if (route.request().method() !== "POST" || ++bPosts !== 1) return route.continue();
     await holdB;
@@ -228,10 +239,12 @@ test("concurrent D07 tabs recover only their own photo batch", async ({ page, co
 
     const responseAPromise = page.waitForResponse((response) =>
       response.url() === firstB.url() && response.request().method() === "POST");
+    const progressAPromise = page.waitForRequest(progressEndpoint);
     await submitA.click();
     const responseA = await responseAPromise;
     expect(responseA.ok(), await responseA.text()).toBeTruthy();
     const receiptA = await responseA.json();
+    expect((await progressAPromise).url().match(progressEndpoint)[2]).toBe(receiptA.receipt_id);
     const aKey = responseA.request().headers()["idempotency-key"];
     expect(aKey).not.toBe(bKey);
     await expect(helpA.getByText("Photos received", { exact: true })).toBeVisible();
@@ -246,7 +259,9 @@ test("concurrent D07 tabs recover only their own photo batch", async ({ page, co
     expect(await missingB.json()).toEqual({ status: "awaiting_photos" });
     await expect(helpB.getByRole("list", { name: "Selected photos" })).toContainText("ear-tip-contents.png");
     await expect(helpB.getByText("Photos received", { exact: true })).toHaveCount(0);
+    expect(bProgressRequests).toHaveLength(0);
 
+    const progressBPromise = tabB.waitForRequest(progressEndpoint);
     const responseBPromise = tabB.waitForResponse((response) =>
       response.url() === firstB.url() && response.request().method() === "POST");
     await helpB.getByRole("button", { name: "Retry photos" }).click();
@@ -255,6 +270,7 @@ test("concurrent D07 tabs recover only their own photo batch", async ({ page, co
     expect(responseB.ok(), await responseB.text()).toBeTruthy();
     const receiptB = await responseB.json();
     expect(receiptB.receipt_id).not.toBe(receiptA.receipt_id);
+    expect((await progressBPromise).url().match(progressEndpoint)[2]).toBe(receiptB.receipt_id);
     await expect(helpB.getByText("Photos received", { exact: true })).toBeVisible();
     expect(bPosts).toBe(2);
 
@@ -304,17 +320,149 @@ async function fixturePhoto(page) {
   return { name: "d07-evidence.png", mimeType: "image/png", buffer: Buffer.from(base64, "base64") };
 }
 
-async function uploadStaffJourneyReceipt(page, help) {
+async function submitFixturePhoto(page, help) {
   await help.getByLabel("Choose photos").setInputFiles(await fixturePhoto(page));
   const posted = page.waitForResponse((response) =>
     photoEndpoint.test(response.url()) && response.request().method() === "POST");
   await help.getByRole("button", { name: "Submit photos" }).click();
   const response = await posted;
   expect(response.ok()).toBeTruthy();
-  await expect(help.getByText("Photos received", { exact: true })).toBeVisible();
   const { receipt_id } = await response.json();
   return { receiptId: receipt_id, uploadUrl: response.url() };
 }
+
+async function expectProgressPollingStopped(page) {
+  const sent = await page.waitForRequest(progressEndpoint, { timeout: 2500 }).then(
+    () => true,
+    (error) => {
+      if (error.name !== "TimeoutError") throw error;
+      return false;
+    },
+  );
+  expect(sent).toBe(false);
+}
+
+test("Mira sees receipt progress, retries a status failure, and restores review on refresh", async ({ page }) => {
+  const help = await openD07(page);
+  let posts = 0;
+  let progressReads = 0;
+  let fixtureStatus = "received";
+  let failNextRead = false;
+  page.on("request", (request) => {
+    if (photoEndpoint.test(request.url()) && request.method() === "POST") posts += 1;
+  });
+  await page.route(progressEndpoint, async (route) => {
+    if (++progressReads === 1) return route.continue();
+    if (failNextRead) {
+      failNextRead = false;
+      return route.fulfill({ status: 503 });
+    }
+    const [, , receiptId] = route.request().url().match(progressEndpoint);
+    return route.fulfill({ json: { receipt_id: receiptId, processing_status: fixtureStatus } });
+  });
+
+  const actualProgress = page.waitForResponse(progressEndpoint);
+  const { receiptId, uploadUrl } = await submitFixturePhoto(page, help);
+  const real = await actualProgress;
+  const claimId = uploadUrl.match(photoEndpoint)[1];
+  const [, requestedClaim, requestedReceipt] = real.url().match(progressEndpoint);
+  expect([requestedClaim, requestedReceipt]).toEqual([claimId, receiptId]);
+  const token = await page.evaluate(() => localStorage.getItem("intellisupport_customer_app_jwt"));
+  expect(real.request().headers().authorization).toBe(`Bearer ${token}`);
+  expect(real.ok()).toBeTruthy();
+  expect(await real.json()).toEqual({ receipt_id: receiptId, processing_status: "received" });
+  await expect(help.getByRole("status").filter({ hasText: "Photos received" })).toHaveText("Photos received");
+
+  const reviewing = help.getByRole("status").filter({ hasText: "Reviewing your photos" });
+  fixtureStatus = "reviewing";
+  await expect(reviewing).toHaveText("Reviewing your photos");
+  const failed = page.waitForResponse((response) => progressEndpoint.test(response.url()) && response.status() === 503);
+  failNextRead = true;
+  await failed;
+  const recovered = page.waitForResponse((response) => progressEndpoint.test(response.url()) && response.ok());
+  await expect(reviewing).toBeVisible();
+  expect(await (await recovered).json()).toEqual({ receipt_id: receiptId, processing_status: "reviewing" });
+  await expect(reviewing).toBeVisible();
+  expect(posts).toBe(1);
+
+  const restored = page.waitForResponse((response) => response.url() === uploadUrl && response.request().method() === "GET");
+  await page.reload();
+  expect((await (await restored).json()).receipt_id).toBe(receiptId);
+  await expect(reviewing).toBeVisible();
+  fixtureStatus = "review_complete";
+  await expect(help.getByRole("status").filter({ hasText: "Photo review complete" })).toHaveText("Photo review complete");
+  await expectProgressPollingStopped(page);
+  expect(posts).toBe(1);
+  await expectReceiptCount(page.request, claimId, 1);
+});
+
+test("Mira's active receipt ignores a delayed status response for the previous receipt", async ({ page }) => {
+  const help = await openD07(page);
+  let previousUrl;
+  let previousReads = 0;
+  let releasePrevious;
+  let finishPrevious;
+  const holdPrevious = new Promise((resolve) => { releasePrevious = resolve; });
+  const previousFinished = new Promise((resolve) => { finishPrevious = resolve; });
+  await page.route(progressEndpoint, async (route) => {
+    const currentUrl = route.request().url();
+    previousUrl ??= currentUrl;
+    const [, , receiptId] = currentUrl.match(progressEndpoint);
+    if (currentUrl === previousUrl) {
+      previousReads += 1;
+      try {
+        await holdPrevious;
+        await route.fulfill({ json: { receipt_id: receiptId, processing_status: "review_complete" } });
+      } catch {
+        // The previous receipt's request can be canceled as soon as the claim changes.
+      } finally {
+        finishPrevious();
+      }
+      return;
+    }
+    return route.fulfill({ json: { receipt_id: receiptId, processing_status: "reviewing" } });
+  });
+
+  try {
+    const previousRequest = page.waitForRequest(progressEndpoint);
+    const previous = await submitFixturePhoto(page, help);
+    const [, previousClaim, previousReceipt] = (await previousRequest).url().match(progressEndpoint);
+    expect(previousReceipt).toBe(previous.receiptId);
+    await expect(help.getByText("Photos received", { exact: true })).toBeVisible();
+    await selectD07Evidence(page);
+    const activeResponse = page.waitForResponse((response) => progressEndpoint.test(response.url()) && response.url() !== previousUrl);
+    const active = await submitFixturePhoto(page, help);
+    const [, activeClaim, activeReceipt] = (await activeResponse).url().match(progressEndpoint);
+    expect(activeClaim).not.toBe(previousClaim);
+    expect(activeReceipt).toBe(active.receiptId);
+    expect(activeReceipt).not.toBe(previousReceipt);
+    await expect(help.getByText("Reviewing your photos", { exact: true })).toBeVisible();
+    releasePrevious();
+    await previousFinished;
+    await expect(help.getByText("Reviewing your photos", { exact: true })).toBeVisible();
+    await expect(help.getByText("Photo review complete", { exact: true })).toHaveCount(0);
+    expect(previousReads).toBe(1);
+  } finally {
+    releasePrevious();
+  }
+});
+
+test("Mira's progress stops polling after authorization is lost", async ({ page }) => {
+  const help = await openD07(page);
+  let reads = 0;
+  await page.route(progressEndpoint, (route) => {
+    if (++reads > 1) return route.fulfill({ status: 401 });
+    const [, , receiptId] = route.request().url().match(progressEndpoint);
+    return route.fulfill({ json: { receipt_id: receiptId, processing_status: "reviewing" } });
+  });
+  const unauthorized = page.waitForResponse((response) => progressEndpoint.test(response.url()) && response.status() === 401);
+  await submitFixturePhoto(page, help);
+  await expect(help.getByText("Reviewing your photos", { exact: true })).toBeVisible();
+  await unauthorized;
+  await expectProgressPollingStopped(page);
+  await expect(help.getByText("Reviewing your photos", { exact: true })).toBeVisible();
+  expect(reads).toBe(2);
+});
 
 async function prepareStaffEvidence(request, receiptId, complete = false) {
   const response = await request.post(`${backend}/api/test/e2e/staff-evidence/${receiptId}`, { params: { complete } });
@@ -336,7 +484,7 @@ async function staffPage(context) {
 
 test("Mira's live ticket shows D07 photo evidence without entering a receipt ID", async ({ page, context }) => {
   const help = await openD07(page);
-  const { receiptId } = await uploadStaffJourneyReceipt(page, help);
+  const { receiptId } = await submitFixturePhoto(page, help);
   const { ticket_id, session_id, empty_ticket_id } = await prepareStaffEvidence(page.request, receiptId);
   const { staff, token } = await staffPage(context);
   const customerToken = await page.evaluate(() => localStorage.getItem("intellisupport_customer_app_jwt"));
@@ -377,7 +525,7 @@ test("Mira's live ticket shows D07 photo evidence without entering a receipt ID"
 
 test("staff can review earlier submissions, retry a failed report, and switch tickets during a slow read", async ({ page, context }) => {
   const help = await openD07(page);
-  const { receiptId, uploadUrl } = await uploadStaffJourneyReceipt(page, help);
+  const { receiptId, uploadUrl } = await submitFixturePhoto(page, help);
   const customerToken = await page.evaluate(() => localStorage.getItem("intellisupport_customer_app_jwt"));
   const extra = await page.request.post(uploadUrl, {
     headers: { Authorization: `Bearer ${customerToken}`, "Idempotency-Key": crypto.randomUUID() },
@@ -437,7 +585,7 @@ test("staff can review earlier submissions, retry a failed report, and switch ti
 for (const failLookup of [false, true]) {
   test(`staff refresh discovers a D07 ticket linked after opening Live Sessions (${failLookup ? "failed lookup" : "no ticket"})`, async ({ page, context }) => {
     const help = await openD07(page);
-    const { receiptId } = await uploadStaffJourneyReceipt(page, help);
+    const { receiptId } = await submitFixturePhoto(page, help);
     const { staff, token } = await staffPage(context);
     const sessions = await staff.request.get(`${backend}/api/v1/dashboard/sessions`, {
       headers: { Authorization: `Bearer ${token}` },
