@@ -1997,8 +1997,14 @@ CREATE TABLE IF NOT EXISTS public.claim_resolution_acceptances (
     terms_digest text NOT NULL CHECK (terms_digest ~ '^[0-9a-f]{64}$'),
     amount_inr numeric(10, 2) NOT NULL CHECK (amount_inr > 0 AND amount_inr <> 'NaN'::numeric),
     line_amounts jsonb NOT NULL CHECK (jsonb_typeof(line_amounts) = 'object' AND line_amounts <> '{}'::jsonb),
-    acceptance jsonb NOT NULL
+    acceptance jsonb NOT NULL,
+    issued_credit_reference text UNIQUE,
+    credit_issue_attempts integer NOT NULL DEFAULT 0 CHECK (credit_issue_attempts >= 0),
+    credit_next_attempt_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+ALTER TABLE public.claim_resolution_acceptances ADD COLUMN IF NOT EXISTS issued_credit_reference text UNIQUE;
+ALTER TABLE public.claim_resolution_acceptances ADD COLUMN IF NOT EXISTS credit_issue_attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE public.claim_resolution_acceptances ADD COLUMN IF NOT EXISTS credit_next_attempt_at timestamptz NOT NULL DEFAULT clock_timestamp();
 CREATE INDEX IF NOT EXISTS claim_resolution_acceptances_order_idx
     ON public.claim_resolution_acceptances (order_id);
 ALTER TABLE public.claim_resolution_acceptances ENABLE ROW LEVEL SECURITY;
@@ -2034,6 +2040,20 @@ DROP TRIGGER IF EXISTS serialize_compensation_payment ON public.payment_compensa
 CREATE TRIGGER serialize_compensation_payment
     AFTER INSERT OR UPDATE OR DELETE ON public.payment_compensation_allocations
     FOR EACH ROW EXECUTE FUNCTION public.lock_compensation_payment();
+-- One customer credit is issued from each accepted store-credit choice.
+CREATE TABLE IF NOT EXISTS public.customer_credits (
+    credit_reference text PRIMARY KEY,
+    acceptance_id uuid NOT NULL UNIQUE,
+    claim_id uuid NOT NULL UNIQUE REFERENCES public.claim_resolution_acceptances(claim_id) ON DELETE CASCADE,
+    customer_id bigint NOT NULL REFERENCES public.customers(id) ON DELETE CASCADE,
+    currency text NOT NULL CHECK (currency = 'INR'),
+    amount_inr numeric(10, 2) NOT NULL CHECK (amount_inr > 0),
+    issued_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL CHECK (expires_at > issued_at),
+    FOREIGN KEY (credit_reference) REFERENCES public.payment_compensation_records(compensation_reference)
+);
+ALTER TABLE public.customer_credits ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.customer_credits FROM PUBLIC, anon, authenticated, service_role;
 -- END CLAIM RESOLUTION OFFERS
 
 -- Force PostgREST to reload schema cache so changes are immediately visible

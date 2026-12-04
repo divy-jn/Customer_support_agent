@@ -50,7 +50,7 @@ class SourceRefund(BaseModel):
 class StoreCredit(BaseModel):
     type: Literal["optional_store_credit"] = "optional_store_credit"
     amount_inr: Decimal
-    valid_calendar_months: int
+    valid_calendar_months: int = Field(gt=0)
     validity_from: Literal["issuance"] = "issuance"
 
 
@@ -193,7 +193,7 @@ def _quote(cur, claim_id: UUID, customer_id: int, lines: list[dict]) -> Quote | 
                   array_agg(part.key::bigint ORDER BY part.key), array_agg(part.value::numeric ORDER BY part.key)
            FROM public.claim_resolution_acceptances accepted
            CROSS JOIN LATERAL jsonb_each_text(accepted.line_amounts) part
-           WHERE accepted.order_id = %s
+           WHERE accepted.order_id = %s AND accepted.issued_credit_reference IS NULL
            GROUP BY accepted.claim_id""",
         (order_id, order_id),
     )

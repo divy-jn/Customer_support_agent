@@ -13,6 +13,7 @@ import psycopg2
 
 from app import claim_photo_authenticity as authenticity, claim_photo_verification as fingerprint, claim_photo_vision as vision
 from app import claim_photo_routing as routing
+from app import claim_credit_issuance as credit_issuance
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         with closing(psycopg2.connect(dsn, connect_timeout=5)) as conn, conn.cursor() as cur:
             cur.execute("SELECT review_started_at FROM public.claim_photo_receipts LIMIT 0")
             cur.execute("SELECT inputs_digest FROM public.claim_photo_routing_decisions LIMIT 0")
+            cur.execute("SELECT credit_reference FROM public.customer_credits LIMIT 0")
     except (ValueError, httpx.InvalidURL, psycopg2.Error) as exc:
         logger.error("Claim photo worker configuration or schema unavailable (%s).", type(exc).__name__)
         return 1
@@ -57,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         ("fingerprint", partial(fingerprint.run_batch, dsn, track_review=True, **batch)),
         ("authenticity", partial(authenticity.run_batch, dsn, detector, require_fingerprints=True, **batch)),
         ("routing", partial(routing.run_batch, dsn, detector.identity, batch_size=batch["batch_size"])),
+        ("credit", partial(credit_issuance.run_batch, dsn, **batch)),
     ]
     lanes.extend(("vision", partial(vision.run_batch, dsn, provider, required_detector=detector.identity, **batch))
                  for provider in providers)
