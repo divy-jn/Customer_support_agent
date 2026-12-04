@@ -89,26 +89,37 @@ class ClaimPhotoReport(BaseModel):
     duplicate_matches: list[dict]
 
 
-LINKED_RECEIPTS = """FROM public.claim_photo_receipts receipt
+SESSION_TICKET_LINK = """(
+    (chat.ticket_id = ticket.id
+     OR EXISTS (SELECT 1 FROM public.pending_handoffs h
+                WHERE h.customer_id = claim.customer_id
+                  AND h.session_id = chat.session_id AND h.ticket_id = ticket.id)
+     OR EXISTS (SELECT 1 FROM public.escalation_events e
+                WHERE e.customer_id = claim.customer_id
+                  AND e.session_id = chat.session_id AND e.ticket_id = ticket.id))
+    AND NOT EXISTS (
+        SELECT 1 FROM public.order_triage_claims other
+        WHERE other.conversation_id = chat.id AND other.id <> claim.id
+          AND other.customer_id = claim.customer_id AND other.completed_at IS NOT NULL
+          AND (ticket.order_id IS NULL OR other.order_id = ticket.order_id)
+    )
+)"""
+
+ROUTED_TICKETS = """
+    SELECT 1 FROM public.claim_photo_review_routes route
+    JOIN public.claim_photo_receipts routed ON routed.id = route.receipt_id
+    WHERE routed.claim_id = claim.id AND route.ticket_id IS NOT NULL
+"""
+REVIEW_TICKET_LINK = f"EXISTS ({ROUTED_TICKETS} AND route.ticket_id = ticket.id)"
+
+LINKED_RECEIPTS = f"""FROM public.claim_photo_receipts receipt
            JOIN public.order_triage_claims claim ON claim.id = receipt.claim_id
            JOIN public.conversations chat ON chat.id = claim.conversation_id
            JOIN public.tickets ticket ON ticket.id = %s AND ticket.customer_id = claim.customer_id
            WHERE chat.customer_id = claim.customer_id
              AND claim.completed_at IS NOT NULL
              AND (ticket.order_id IS NULL OR ticket.order_id = claim.order_id)
-             AND (chat.ticket_id = ticket.id
-                  OR EXISTS (SELECT 1 FROM public.pending_handoffs h
-                             WHERE h.customer_id = claim.customer_id
-                               AND h.session_id = chat.session_id AND h.ticket_id = ticket.id)
-                  OR EXISTS (SELECT 1 FROM public.escalation_events e
-                             WHERE e.customer_id = claim.customer_id
-                               AND e.session_id = chat.session_id AND e.ticket_id = ticket.id))
-             AND NOT EXISTS (
-                 SELECT 1 FROM public.order_triage_claims other
-                 WHERE other.conversation_id = chat.id AND other.id <> claim.id
-                   AND other.customer_id = claim.customer_id AND other.completed_at IS NOT NULL
-                   AND (ticket.order_id IS NULL OR other.order_id = ticket.order_id)
-             )
+             AND ({REVIEW_TICKET_LINK} OR (NOT EXISTS ({ROUTED_TICKETS}) AND {SESSION_TICKET_LINK}))
 """
 
 
@@ -134,11 +145,9 @@ def _linked_receipt(cur, ticket_id: int, receipt_id: str):
     return cur.fetchone()
 
 
-def _sources(cur, receipt_id: str, detector: DetectorIdentity):
-    # One statement captures all analysis sources under the same PostgreSQL snapshot.
-    cur.execute(
-        """WITH photos AS (
-               SELECT object_key, position FROM public.claim_photo_objects WHERE receipt_id = %(receipt)s
+REPORT_INPUTS_JOIN = """CROSS JOIN LATERAL (
+           WITH photos AS (
+               SELECT object_key, position FROM public.claim_photo_objects WHERE receipt_id = receipt.id
            ), photo_checks AS (
                SELECT photo.position, COALESCE(f.status, 'missing') AS fingerprint_status,
                       f.has_exif, f.delivery_relation,
@@ -161,15 +170,39 @@ def _sources(cur, receipt_id: str, detector: DetectorIdentity):
                ) match
                GROUP BY photo.position, match.kind, match.scope
            )
-           SELECT COALESCE((SELECT jsonb_agg(p ORDER BY p.position) FROM photo_checks p), '[]'),
+           SELECT COALESCE((SELECT jsonb_agg(p ORDER BY p.position) FROM photo_checks p), '[]') AS photos,
                   COALESCE((SELECT jsonb_agg(m ORDER BY m.position, m.scope, m.kind)
-                            FROM duplicate_matches m), '[]'),
-                  COALESCE(v.status, 'missing'), v.model_id, v.findings
+                            FROM duplicate_matches m), '[]') AS matches,
+                  COALESCE(v.status, 'missing') AS vision_status, v.model_id, v.findings
            FROM (VALUES (1)) snapshot_anchor
            LEFT JOIN public.claim_photo_vision_checks v
-                ON v.receipt_id = %(receipt)s AND v.analysis_version = %(vision)s""",
-        {"receipt": receipt_id, "fingerprint": FINGERPRINT_VERSION, "vision": VISION_VERSION,
-         "detector": detector.detector, "detector_version": detector.version},
+                ON v.receipt_id = receipt.id AND v.analysis_version = %(vision)s
+       ) evidence"""
+REPORT_INPUTS_COLUMNS = "evidence.photos, evidence.matches, evidence.vision_status, evidence.model_id, evidence.findings"
+# Use the normalized inputs of the report, including grouped matches, rather than
+# report storage, which can also be refreshed independently by a staff read.
+REPORT_INPUTS_DIGEST = f"""sha256(convert_to(jsonb_build_array(
+    %(report)s::integer, %(fingerprint)s::integer, %(vision)s::integer,
+    %(detector)s::text, %(detector_version)s::text, receipt.photo_count, claim.selected_lines,
+    {REPORT_INPUTS_COLUMNS}
+)::text, 'UTF8'))"""
+CURRENT_ROUTING_DECISION = f"""(
+    SELECT 1 FROM public.claim_photo_routing_decisions decision
+    WHERE decision.receipt_id = receipt.id AND decision.report_version = %(report)s
+      AND decision.inputs_digest = {REPORT_INPUTS_DIGEST}
+)"""
+
+
+def report_input_parameters(detector: DetectorIdentity) -> dict:
+    return {"fingerprint": FINGERPRINT_VERSION, "vision": VISION_VERSION, "report": REPORT_VERSION,
+            "detector": detector.detector, "detector_version": detector.version}
+
+
+def _sources(cur, receipt_id: str, detector: DetectorIdentity):
+    cur.execute(
+        f"""SELECT {REPORT_INPUTS_COLUMNS} FROM public.claim_photo_receipts receipt
+            {REPORT_INPUTS_JOIN} WHERE receipt.id = %(receipt)s""",
+        {**report_input_parameters(detector), "receipt": receipt_id},
     )
     return cur.fetchone()
 
@@ -349,17 +382,25 @@ def get_session_evidence_ticket(session_id: str, response: Response, _: StaffAcc
         cur.execute(
             """SELECT ticket.id FROM public.conversations chat
                CROSS JOIN LATERAL (
-                   SELECT chat.ticket_id, true AS direct, NULL::timestamptz AS linked_at
+                   SELECT chat.ticket_id, 1 AS rank, NULL::timestamptz AS linked_at
                    UNION ALL
-                   SELECT h.ticket_id, false, h.created_at FROM public.pending_handoffs h
+                   SELECT h.ticket_id, 0, h.created_at FROM public.pending_handoffs h
                    WHERE h.session_id = chat.session_id AND h.customer_id = chat.customer_id
                    UNION ALL
-                   SELECT e.ticket_id, false, e.created_at FROM public.escalation_events e
+                   SELECT e.ticket_id, 0, e.created_at FROM public.escalation_events e
                    WHERE e.session_id = chat.session_id AND e.customer_id = chat.customer_id
+                   UNION ALL
+                   SELECT route.ticket_id, 2, route.review_requested_at
+                   FROM public.order_triage_claims claim
+                   JOIN public.claim_photo_receipts receipt ON receipt.claim_id = claim.id
+                   JOIN public.claim_photo_review_routes route ON route.receipt_id = receipt.id
+                   JOIN public.tickets open_ticket ON open_ticket.id = route.ticket_id
+                        AND open_ticket.status IN ('open', 'in_progress', 'pending_customer', 'escalated')
+                   WHERE claim.conversation_id = chat.id AND claim.customer_id = chat.customer_id
                ) link
                JOIN public.tickets ticket ON ticket.id = link.ticket_id AND ticket.customer_id = chat.customer_id
                WHERE chat.session_id = %s
-               ORDER BY link.direct DESC, link.linked_at DESC NULLS LAST, ticket.id DESC LIMIT 1""",
+               ORDER BY link.rank DESC, link.linked_at DESC NULLS LAST, ticket.id DESC LIMIT 1""",
             (session_id,),
         )
         row = cur.fetchone()
@@ -376,15 +417,23 @@ def get_claim_photo_report(
         linked = _linked_receipt(cur, ticket_id, str(receipt_id))
         if linked is None:
             raise HTTPException(404, "No photo receipt is linked to this ticket.")
-        detector = configured_detector().identity
+        return build_receipt_report(cur, receipt_id, *linked, configured_detector().identity)
+
+
+def build_receipt_report(
+    cur, receipt_id: UUID, photo_count: int, selected_lines: list[dict], detector: DetectorIdentity,
+    *, sources: tuple | None = None,
+) -> ClaimPhotoReport:
+    """Build and persist the same report for staff and routing. Caller locks the receipt."""
+    if sources is None:
         sources = _sources(cur, str(receipt_id), detector)
-        report = _build_report(receipt_id, *linked, detector, sources)
-        cur.execute(
-            """INSERT INTO public.claim_photo_reports AS existing (receipt_id, report_version, report)
-               VALUES (%s, %s, %s)
-               ON CONFLICT (receipt_id, report_version) DO UPDATE
-               SET report = EXCLUDED.report, updated_at = clock_timestamp()
-               WHERE existing.report IS DISTINCT FROM EXCLUDED.report""",
-            (str(receipt_id), REPORT_VERSION, Json(report.model_dump(mode="json"))),
-        )
+    report = _build_report(receipt_id, photo_count, selected_lines, detector, sources)
+    cur.execute(
+        """INSERT INTO public.claim_photo_reports AS existing (receipt_id, report_version, report)
+           VALUES (%s, %s, %s)
+           ON CONFLICT (receipt_id, report_version) DO UPDATE
+           SET report = EXCLUDED.report, updated_at = clock_timestamp()
+           WHERE existing.report IS DISTINCT FROM EXCLUDED.report""",
+        (str(receipt_id), REPORT_VERSION, Json(report.model_dump(mode="json"))),
+    )
     return report

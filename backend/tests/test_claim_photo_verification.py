@@ -19,6 +19,7 @@ from psycopg2.extras import RealDictCursor
 import pytest
 
 from app import claim_photo_authenticity, claim_photo_verification as verifier, claim_photo_vision, tools
+from app import claim_photo_routing
 from app.config import settings
 from app.main import app
 from app.models import EscalationLifecycleStatus
@@ -281,6 +282,7 @@ def test_concurrent_workers_persist_the_pair_once(test_postgres_dsn, claims, mon
 
 def test_private_findings_stay_out_of_receipts_websocket_and_model_input(test_postgres_dsn, claims, monkeypatch):
     dsn = test_postgres_dsn
+    monkeypatch.setattr(settings, "claim_authenticity_provider", "local")
     d07, d19, _ = claims
     original = _image_data(exif=_exif("2026:12:02 13:15:00", "+05:30"), png_software="Midjourney")
     response = _upload(d07, original)
@@ -308,6 +310,15 @@ def test_private_findings_stay_out_of_receipts_websocket_and_model_input(test_po
         ticket, = cur.fetchone()
         cur.execute("UPDATE public.conversations SET ticket_id = %s WHERE session_id = %s",
                     (ticket, requested["session_id"]))
+    assert claim_photo_routing.run_batch(dsn, local.identity, batch_size=8) == claim_photo_routing.BatchResult(2, 0)
+    progress_response = TestClient(app).get(
+        f"/api/v1/claims/{d07[1]}/photo-receipts/{receipt['receipt_id']}/processing-status", headers=_auth(d07[0]),
+    )
+    assert progress_response.status_code == 200
+    assert progress_response.json() == {
+        "receipt_id": receipt["receipt_id"], "processing_status": "review_complete",
+        "specialist_review_requested": True,
+    }
     staff = TestClient(app).get(
         f"/api/v1/tickets/{ticket}/photo-receipts/{receipt['receipt_id']}/report", headers=_auth(1, "agent"),
     )
@@ -320,10 +331,11 @@ def test_private_findings_stay_out_of_receipts_websocket_and_model_input(test_po
                         has_table_privilege(role, 'public.claim_photo_matches', 'SELECT') AS matches,
                         has_table_privilege(role, 'public.claim_photo_vision_checks', 'SELECT') AS vision,
                         has_table_privilege(role, 'public.claim_photo_authenticity_checks', 'SELECT') AS authenticity,
-                        has_table_privilege(role, 'public.claim_photo_reports', 'SELECT') AS report
+                        has_table_privilege(role, 'public.claim_photo_reports', 'SELECT') AS report,
+                        has_table_privilege(role, 'public.claim_photo_review_routes', 'SELECT') AS routing
            FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) AS roles(role)""",
     ):
-        assert not any(row[field] for field in ("analysis", "matches", "vision", "authenticity", "report"))
+        assert not any(row[field] for field in ("analysis", "matches", "vision", "authenticity", "report", "routing"))
 
     def rpc(name, params):
         def execute():
@@ -371,7 +383,7 @@ def test_private_findings_stay_out_of_receipts_websocket_and_model_input(test_po
         answer = read_next_agent_response(socket)
         assert answer["type"] == "agent_response"
     graph.assert_awaited_once()
-    for payload in (receipt, welcome, assessment, answer, graph.await_args.args[0]):
+    for payload in (receipt, progress_response.json(), welcome, assessment, answer, graph.await_args.args[0]):
         wire = json.dumps(payload, default=str)
         for private in ("sha256", "dhash", "exact_reuse", "camera_fields", "software_tags", "delivery_relation",
                         "Private Review Editor", sha256(original).hexdigest(), "Private vision finding",

@@ -200,7 +200,7 @@ authority remains with the existing claim process.
 `python -m app.claim_photo_worker` polls PostgreSQL for committed receipts,
 including any uploaded before startup. Uploads still commit originals and
 return their receipt without waiting for a provider. The worker runs separate
-fingerprint, authenticity, and vision lanes. A photo's fingerprint supplies
+fingerprint, authenticity, vision, and routing lanes. A photo's fingerprint supplies
 its authenticity input. A receipt becomes eligible for vision when every
 photo has a completed fingerprint and configured authenticity result.
 
@@ -227,3 +227,38 @@ yet to start. `reviewing` includes pending checks and retries. The worker
 records the start before fingerprinting. `review_complete` requires a completed
 fingerprint and configured authenticity result for every photo, plus the
 completed vision check. A valid inconclusive finding completes its check.
+For the current receipt, the review finishes after the worker records the
+routing outcome for the current scoring inputs. With no decision for the
+active inputs, the receipt shows `reviewing`. When a specialist was requested,
+the status response also includes `specialist_review_requested: true`. This
+is an exact-receipt record of the request. Agent takeover continues through
+the existing assignment path.
+
+### Human handoffs from completed reviews
+
+Apply the `CLAIM PHOTO ROUTING` schema section before starting the updated API
+and worker. For the local demo, run
+`python -m scripts.rebuild_demo --add-claim-photo-routing` from `backend`.
+The existing `python -m app.claim_photo_worker` command enables routing.
+
+The routing lane uses the same private report builder and scoring rules as the
+staff endpoint. It considers the latest committed attempt per claim only after
+all configured checks complete. A short transaction locks the claim using the
+same lock as upload attempt allocation, rechecks the current receipt, and commits
+the report, routing outcome, and any ticket and handoff together. A rollback
+leaves the receipt eligible for the next poll. A private digest binds the
+decision to the configured detector identity and version, scoring versions,
+claim selections, and the exact normalized evidence read for the report.
+Changed inputs, including new matches, trigger a decision for that input
+snapshot. Overlapping worker versions each retain their own decisions.
+Existing receipts without a recorded decision are evaluated on the next poll.
+
+`NEEDS_REVIEW` and `FLAGGED` use the existing Support Tickets queue and its
+durable pending handoffs. The worker prefers an explicitly claim-linked open
+handoff. It reuses a fallback only when one open ticket for the same owner
+and conversation with a compatible order is eligible. If several remain,
+the worker creates a claim-linked escalated chat ticket and preserves the
+existing tickets. Once that link is recorded, staff evidence access uses the
+explicit claim link. Staff can find the evidence from the ticket or session. A
+`VERIFIED` receipt retains its report without entering the queue. Customer
+status reads have no routing side effects and expose no report findings.

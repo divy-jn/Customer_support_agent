@@ -1816,5 +1816,38 @@ REVOKE ALL ON public.claim_photo_reports FROM PUBLIC, anon, authenticated, servi
 ALTER TABLE public.claim_photo_receipts ADD COLUMN IF NOT EXISTS review_started_at timestamptz;
 -- END CLAIM PHOTO PROCESSING
 
+-- BEGIN CLAIM PHOTO ROUTING (also applied by rebuild_demo --add-claim-photo-routing)
+CREATE TABLE IF NOT EXISTS public.claim_photo_review_routes (
+    receipt_id uuid NOT NULL,
+    report_version integer NOT NULL,
+    ticket_id bigint REFERENCES public.tickets(id) ON DELETE SET NULL,
+    review_requested_at timestamptz,
+    match_count bigint NOT NULL CHECK (match_count >= 0),
+    PRIMARY KEY (receipt_id, report_version),
+    FOREIGN KEY (receipt_id, report_version)
+        REFERENCES public.claim_photo_reports(receipt_id, report_version) ON DELETE CASCADE,
+    CHECK (ticket_id IS NULL OR review_requested_at IS NOT NULL)
+);
+CREATE TABLE IF NOT EXISTS public.claim_photo_routing_decisions (
+    receipt_id uuid NOT NULL,
+    report_version integer NOT NULL,
+    inputs_digest bytea NOT NULL CHECK (octet_length(inputs_digest) = 32),
+    verification_status text NOT NULL CHECK (verification_status IN ('VERIFIED', 'NEEDS_REVIEW', 'FLAGGED')),
+    decided_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (receipt_id, report_version, inputs_digest),
+    FOREIGN KEY (receipt_id, report_version)
+        REFERENCES public.claim_photo_review_routes(receipt_id, report_version) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS claim_photo_review_routes_ticket_idx
+    ON public.claim_photo_review_routes (ticket_id) WHERE ticket_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS pending_handoffs_open_session_idx
+    ON public.pending_handoffs (customer_id, session_id, ticket_id) WHERE completed_at IS NULL;
+
+ALTER TABLE public.claim_photo_review_routes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.claim_photo_routing_decisions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.claim_photo_review_routes, public.claim_photo_routing_decisions
+    FROM PUBLIC, anon, authenticated, service_role;
+-- END CLAIM PHOTO ROUTING
+
 -- Force PostgREST to reload schema cache so changes are immediately visible
 NOTIFY pgrst, 'reload schema';

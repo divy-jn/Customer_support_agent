@@ -128,6 +128,7 @@ def test_d07_accessory_outside_frame_needs_review_and_explains_follow_up(monkeyp
                     product_observation="The label reads BassBuds TWS.")
         assert rebuild_main(["--add-claim-photo-report"]) == 0
         assert rebuild_main(["--add-claim-photo-report"]) == 0
+        assert rebuild_main(["--add-claim-photo-routing"]) == 0
         report = _staff_report(ticket, receipt)
         assert report["verification_status"] == "NEEDS_REVIEW" and report["risk_score"] == 0
         assert report["checks_complete"] is True
@@ -147,7 +148,8 @@ def test_d07_accessory_outside_frame_needs_review_and_explains_follow_up(monkeyp
         with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
             cur.execute("DELETE FROM public.conversations WHERE id = "
                         "(SELECT conversation_id FROM public.order_triage_claims WHERE id = %s)", (d07[1],))
-            cur.execute("DROP TABLE IF EXISTS public.claim_photo_reports")
+            cur.execute("DROP TABLE IF EXISTS public.claim_photo_routing_decisions, public.claim_photo_review_routes, "
+                        "public.claim_photo_reports")
 
 
 @pytest.mark.parametrize("invoice", ["supported", "inconclusive"])
