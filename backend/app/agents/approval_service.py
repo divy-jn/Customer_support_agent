@@ -91,6 +91,11 @@ def build_canonical_approval_payload(
     return json.dumps(payload_dict, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
+def sign_approval_payload(payload: str) -> str:
+    """Sign a canonical approval payload with the persistent approval key."""
+    return hmac.new(get_approval_signing_secret(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def compute_approval_signature(
     customer_id: int,
     session_id: str,
@@ -104,7 +109,6 @@ def compute_approval_signature(
     Compute a deterministic HMAC-SHA256 signature binding security-critical approval fields.
     Uses dedicated APPROVAL_SIGNING_SECRET.
     """
-    secret = get_approval_signing_secret()
     payload = build_canonical_approval_payload(
         customer_id=customer_id,
         session_id=session_id,
@@ -114,7 +118,7 @@ def compute_approval_signature(
         expires_at=expires_at,
         version=version,
     )
-    return hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return sign_approval_payload(payload)
 
 
 def verify_approval_signature(approval: PendingApproval) -> bool:

@@ -1989,6 +1989,51 @@ ALTER TABLE public.payment_compensation_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payment_compensation_allocations ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.payment_compensation_records, public.payment_compensation_allocations
     FROM PUBLIC, anon, authenticated, service_role;
+-- Choices are recorded separately from financial events and reserve their line entitlement.
+CREATE TABLE IF NOT EXISTS public.claim_resolution_acceptances (
+    claim_id uuid PRIMARY KEY REFERENCES public.order_triage_claims(id) ON DELETE CASCADE,
+    order_id bigint NOT NULL REFERENCES public.payment_records(order_id) ON DELETE CASCADE,
+    payment_reference text NOT NULL,
+    terms_digest text NOT NULL CHECK (terms_digest ~ '^[0-9a-f]{64}$'),
+    amount_inr numeric(10, 2) NOT NULL CHECK (amount_inr > 0 AND amount_inr <> 'NaN'::numeric),
+    line_amounts jsonb NOT NULL CHECK (jsonb_typeof(line_amounts) = 'object' AND line_amounts <> '{}'::jsonb),
+    acceptance jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS claim_resolution_acceptances_order_idx
+    ON public.claim_resolution_acceptances (order_id);
+ALTER TABLE public.claim_resolution_acceptances ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.claim_resolution_acceptances FROM PUBLIC, anon, authenticated, service_role;
+
+-- Lock the same payment as confirmation for every ledger row mutation, including
+-- changes to allocations or states of existing events.
+CREATE OR REPLACE FUNCTION public.lock_compensation_payment()
+RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    old_order bigint;
+    new_order bigint;
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        old_order := OLD.order_id;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        new_order := NEW.order_id;
+    END IF;
+    PERFORM order_id FROM public.payment_records
+    WHERE order_id IN (old_order, new_order) ORDER BY order_id FOR NO KEY UPDATE;
+    RETURN NULL;
+END;
+$$;
+REVOKE EXECUTE ON FUNCTION public.lock_compensation_payment() FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS serialize_compensation_payment ON public.payment_compensation_records;
+CREATE TRIGGER serialize_compensation_payment
+    AFTER INSERT OR UPDATE OR DELETE ON public.payment_compensation_records
+    FOR EACH ROW EXECUTE FUNCTION public.lock_compensation_payment();
+
+DROP TRIGGER IF EXISTS serialize_compensation_payment ON public.payment_compensation_allocations;
+CREATE TRIGGER serialize_compensation_payment
+    AFTER INSERT OR UPDATE OR DELETE ON public.payment_compensation_allocations
+    FOR EACH ROW EXECUTE FUNCTION public.lock_compensation_payment();
 -- END CLAIM RESOLUTION OFFERS
 
 -- Force PostgREST to reload schema cache so changes are immediately visible

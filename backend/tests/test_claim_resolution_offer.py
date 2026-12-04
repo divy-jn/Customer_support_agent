@@ -1,7 +1,11 @@
 """Exercise the owner-scoped resolution offer against a disposable PostgreSQL ledger."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from decimal import Decimal
 import os
+from threading import Barrier
+from time import monotonic, sleep
 from uuid import uuid4
 
 import psycopg2
@@ -11,6 +15,7 @@ from fastapi.testclient import TestClient
 from app import claim_photo_authenticity as authenticity, claim_photo_routing as routing
 from app.config import settings
 from app.main import app
+from app.support_policy import SUPPORT_POLICY
 from scripts.rebuild_demo import DEFAULT_SCHEMA_PATH, main as rebuild_main, validate_demo_database_url
 from scripts.seed_database import run_seed
 from tests.test_claim_photo_report import _receipt, _run_checks, _staff_report
@@ -69,6 +74,18 @@ def _get(claim, *, headers=None):
     )
 
 
+def _confirm(claim, reference, *, key=None, headers=None, extra=None):
+    return TestClient(app).post(
+        f"/api/v1/claims/{claim[1]}/resolution-offer/confirm",
+        headers={"Idempotency-Key": str(key or uuid4()), **(_auth(claim[0]) if headers is None else headers)},
+        json={"confirmation_reference": reference, **(extra or {})},
+    )
+
+
+def _ref(offer, index=0):
+    return offer["options"][index]["confirmation_reference"]
+
+
 def _route(dsn):
     assert routing.run_batch(dsn, authenticity.configured_detector_identity(), batch_size=16) == (1, 0)
 
@@ -112,6 +129,7 @@ def test_verified_wrong_item_uses_snapshot_price_and_reads_have_no_side_effects(
                 ("SELECT * FROM public.payment_records WHERE order_id = %s", (order,)),
                 ("SELECT * FROM public.payment_compensation_records WHERE order_id = %s", (order,)),
                 ("SELECT * FROM public.payment_compensation_allocations WHERE order_id = %s", (order,)),
+                ("SELECT * FROM public.claim_resolution_acceptances WHERE order_id = %s", (order,)),
                 ("SELECT * FROM public.idempotency_records WHERE customer_id = %s", (claim[0],)),
                 ("SELECT * FROM public.tickets WHERE customer_id = %s", (claim[0],)),
                 ("SELECT * FROM public.claim_photo_routing_decisions WHERE receipt_id = %s", (receipt,)),
@@ -123,7 +141,11 @@ def test_verified_wrong_item_uses_snapshot_price_and_reads_have_no_side_effects(
     assert response.status_code == 200
     assert response.headers["cache-control"] == "private, no-store"
     body = response.json()
-    assert body == {
+    assert _ref(body) != _ref(body, 1)
+    displayed = {**body, "options": [
+        {key: value for key, value in option.items() if key != "confirmation_reference"} for option in body["options"]
+    ]}
+    assert displayed == {
         "status": "offer_available", "claim_id": claim[1], "receipt_id": receipt, "policy_version": "demo-retail-v1",
         "currency": "INR", "items": [{"line_id": first, "name": "Test headphones", "quantity": 2, "unit_price_inr": "200.25"}],
         "amount_inr": "400.50",
@@ -273,6 +295,227 @@ def test_new_receipt_supersedes_verified_receipt_and_owner_is_required(basket, t
     _run_checks(dsn)
     _route(dsn)
     assert _get(claim).json()["receipt_id"] == newer.json()["receipt_id"]
+
+
+@pytest.mark.parametrize("mutation", ["insert_event", "move_allocation"])
+def test_confirmation_waits_for_ledger_writes_and_requotes_400_50_to_300_50(basket, test_postgres_dsn, mutation):
+    dsn = test_postgres_dsn
+    order, first, second, *_ = basket
+    claim = _claim(dsn, basket)
+    _verified(dsn, claim)
+    with closing(psycopg2.connect(dsn)) as writer, writer.cursor() as cur, ThreadPoolExecutor(max_workers=1) as pool:
+        cur.execute("UPDATE public.order_items SET quantity = 2 WHERE id = %s", (first,))
+        cur.execute("UPDATE public.payment_records SET amount = 900.50 WHERE order_id = %s", (order,))
+        if mutation == "move_allocation":
+            event = _event(cur, order, "source_refund", 100, [(second, 100)])
+        writer.commit()
+
+        offer = _get(claim).json()
+        assert offer["amount_inr"] == "400.50"
+        if mutation == "insert_event":
+            _event(cur, order, "source_refund", 100, [(first, 100)])
+        else:
+            cur.execute(
+                "UPDATE public.payment_compensation_allocations SET order_item_id = %s WHERE compensation_reference = %s",
+                (first, event),
+            )
+        # A read-only offer may see the committed snapshot while the writer is open.
+        assert _get(claim).json() == offer
+        key = uuid4()
+        pending = pool.submit(_confirm, claim, _ref(offer), key=key)
+        try:
+            with closing(psycopg2.connect(dsn)) as observer:
+                # A transaction caches pg_stat_activity and could miss the new API connection.
+                observer.autocommit = True
+                with observer.cursor() as check:
+                    deadline = monotonic() + 5
+                    while monotonic() < deadline and not pending.done():
+                        check.execute(
+                            """SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                               WHERE %s = ANY(pg_blocking_pids(pid)))""",
+                            (writer.get_backend_pid(),),
+                        )
+                        if check.fetchone()[0]:
+                            break
+                        sleep(0.02)
+                    else:
+                        pytest.fail("Confirmation did not wait for the compensation writer")
+        finally:
+            writer.commit()
+
+        stale = pending.result(timeout=5)
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["status"] == "offer_changed"
+    current = stale.json()["offer"]
+    assert current == _get(claim).json()
+    assert current["amount_inr"] == "300.50"
+    assert _confirm(claim, _ref(offer), key=key).json() == stale.json()
+    assert {_ref(current), _ref(current, 1)}.isdisjoint({_ref(offer), _ref(offer, 1)})
+    assert _rows(dsn, "SELECT * FROM public.claim_resolution_acceptances WHERE order_id = %s", (order,)) == []
+    assert _confirm(claim, _ref(current), key=key).json()["detail"]["code"] == "request_id_conflict"
+    accepted = _confirm(claim, _ref(current))
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["option"]["amount_inr"] == "300.50"
+
+
+@pytest.mark.parametrize(
+    ("index", "choice"),
+    [(0, "a refund to your original payment method"), (1, "store credit")],
+)
+def test_unchanged_choice_is_recorded_and_replayed_after_lost_response(basket, test_postgres_dsn, index, choice):
+    dsn = test_postgres_dsn
+    order, first, *_ = basket
+    claim = _claim(dsn, basket)
+    receipt = _verified(dsn, claim)
+    offer = _get(claim).json()
+    reference, key = _ref(offer, index), uuid4()
+
+    # Discard the first response as a disconnected client would.
+    _confirm(claim, reference, key=key)
+    with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+        amount, allocations, acceptance, payment_reference, digest = _row(
+            cur, """SELECT amount_inr, line_amounts, acceptance, payment_reference, terms_digest
+                    FROM public.claim_resolution_acceptances WHERE claim_id = %s""",
+            (claim[1],),
+        )
+        assert amount == Decimal("400.50") and allocations == {str(first): "400.50"}
+        assert digest == reference.split(".")[1]
+        assert _row(cur, "SELECT transaction_reference FROM public.payment_records WHERE order_id = %s",
+                    (order,)) == (payment_reference,)
+        assert _row(cur, "SELECT count(*) FROM public.payment_compensation_records WHERE order_id = %s", (order,)) == (0,)
+        assert _row(cur, "SELECT status FROM public.payment_records WHERE order_id = %s", (order,)) == ("captured",)
+        cur.execute("UPDATE public.payment_records SET status = 'pending' WHERE order_id = %s", (order,))
+
+    replay = _confirm(claim, reference, key=key)
+    assert replay.status_code == 200, replay.text
+    assert replay.headers["cache-control"] == "private, no-store"
+    assert replay.json() == _get(claim).json() == acceptance
+    option = {name: value for name, value in offer["options"][index].items() if name != "confirmation_reference"}
+    assert acceptance["option"] == option and acceptance["receipt_id"] == receipt
+    assert acceptance["status"] == "choice_recorded" and acceptance["message"] == f"We recorded your choice of {choice}."
+    conflict = _confirm(claim, _ref(offer, 1 - index), key=key)
+    assert conflict.status_code == 409 and conflict.json()["detail"]["code"] == "request_id_conflict"
+
+
+def test_confirm_superseded_receipt_requires_fresh_confirmation(basket, test_postgres_dsn):
+    dsn = test_postgres_dsn
+    claim = _claim(dsn, basket)
+    _verified(dsn, claim)
+    original = _get(claim).json()
+    newer = _upload(claim, _image_data(inverted=True))
+    assert newer.status_code == 200, newer.text
+
+    pending = _confirm(claim, _ref(original))
+    assert pending.status_code == 409 and pending.json()["next_step"] == "await_photo_review"
+    _run_checks(dsn)
+    _route(dsn)
+    changed = _confirm(claim, _ref(original))
+    assert changed.status_code == 409 and changed.json()["status"] == "offer_changed"
+    current = changed.json()["offer"]
+    assert current["receipt_id"] == newer.json()["receipt_id"]
+    assert current["amount_inr"] == original["amount_inr"]
+    assert _confirm(claim, _ref(current)).status_code == 200
+
+
+def test_confirm_verification_decision_no_longer_eligible(basket, test_postgres_dsn):
+    dsn = test_postgres_dsn
+    order, *_ = basket
+    claim = _claim(dsn, basket)
+    receipt = _verified(dsn, claim)
+    offer = _get(claim).json()
+    with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+        cur.execute(
+            """UPDATE public.claim_photo_vision_checks
+               SET findings = jsonb_set(findings, '{reported_issue,status}', '"inconclusive"')
+               WHERE receipt_id = %s""",
+            (receipt,),
+        )
+    _route(dsn)
+    response = _confirm(claim, _ref(offer))
+    assert response.status_code == 409
+    assert response.json() == _get(claim).json()
+    assert response.json()["status"] == "review_required" and response.json()["next_step"] == "specialist_review"
+    assert _rows(dsn, "SELECT * FROM public.claim_resolution_acceptances WHERE order_id = %s", (order,)) == []
+
+
+@pytest.mark.parametrize("change", ["refund_timing", "credit_validity", "policy_version", "payment_destination"])
+def test_confirm_compares_current_terms_even_when_amount_is_unchanged(basket, test_postgres_dsn, monkeypatch, change):
+    dsn = test_postgres_dsn
+    order, *_ = basket
+    claim = _claim(dsn, basket)
+    _verified(dsn, claim)
+    offer = _get(claim).json()
+    index = 0
+    if change == "refund_timing":
+        monkeypatch.setitem(SUPPORT_POLICY["refund_business_days"], "Card", [6, 8])
+    elif change == "credit_validity":
+        monkeypatch.setitem(SUPPORT_POLICY, "credit_calendar_months", 6)
+        index = 1
+    elif change == "policy_version":
+        monkeypatch.setitem(SUPPORT_POLICY, "version", "demo-retail-v2")
+    else:
+        with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+            cur.execute("UPDATE public.payment_records SET transaction_reference = %s WHERE order_id = %s",
+                        (str(uuid4()), order))
+    result = _confirm(claim, _ref(offer, index))
+    assert result.status_code == 409 and result.json()["status"] == "offer_changed"
+    current = result.json()["offer"]
+    assert _ref(offer, index) != _ref(current, index)
+    assert current["amount_inr"] == offer["amount_inr"] == "400.50"
+
+
+def test_confirmation_denies_other_customers_and_altered_terms(basket, test_postgres_dsn):
+    dsn = test_postgres_dsn
+    order, *_, other_claim = basket
+    claim = _claim(dsn, basket)
+    _verified(dsn, claim)
+    reference = _ref(_get(claim).json())
+    assert _confirm(claim, reference, headers={}).status_code == 401
+    assert _confirm(claim, reference, headers=_auth(claim[0], "agent")).status_code == 403
+    assert _confirm(claim, reference, headers=_auth(other_claim[0])).status_code == 404
+    assert _confirm(other_claim, reference).status_code == 400
+    tampered = reference[:-1] + ("0" if reference[-1] != "0" else "1")
+    denied = _confirm(claim, tampered)
+    assert denied.status_code == 400 and denied.json()["detail"]["code"] == "invalid_confirmation_reference"
+    assert _confirm(claim, reference, extra={"amount_inr": "999.00", "valid_calendar_months": 36}).status_code == 422
+    assert _rows(dsn, "SELECT * FROM public.claim_resolution_acceptances WHERE order_id = %s", (order,)) == []
+
+
+def test_concurrent_refund_and_credit_accept_only_one_choice(basket, test_postgres_dsn):
+    dsn = test_postgres_dsn
+    order, *_ = basket
+    claim = _claim(dsn, basket)
+    _verified(dsn, claim)
+    offer = _get(claim).json()
+    barrier = Barrier(2)
+
+    def confirm(index):
+        barrier.wait(timeout=5)
+        return _confirm(claim, _ref(offer, index))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = sorted(pool.map(confirm, [0, 1]), key=lambda response: response.status_code)
+    winner, conflict = responses
+    assert winner.status_code == 200 and conflict.status_code == 409
+    assert conflict.json() == {"status": "offer_already_accepted", "acceptance": winner.json()}
+    assert _rows(dsn, "SELECT acceptance FROM public.claim_resolution_acceptances WHERE order_id = %s", (order,)) == [
+        {"acceptance": winner.json()},
+    ]
+
+
+def test_confirmation_reserves_entitlement_against_other_claims_on_same_payment(basket, test_postgres_dsn):
+    dsn = test_postgres_dsn
+    first = _claim(dsn, basket, quantity=3)
+    second = _claim(dsn, basket, quantity=3)
+    _verified(dsn, first)
+    assert _upload(second, _image_data(inverted=True)).status_code == 200
+    _run_checks(dsn)
+    _route(dsn)
+    first_offer, second_offer = _get(first).json(), _get(second).json()
+    assert first_offer["amount_inr"] == second_offer["amount_inr"] == "600.75"
+    assert _confirm(first, _ref(first_offer)).status_code == 200
+    competing = _confirm(second, _ref(second_offer))
+    assert competing.status_code == 409 and competing.json()["status"] == "no_offer"
 
 
 def test_additive_ledger_schema_preserves_seed_and_real_d07_d19_cases(monkeypatch):

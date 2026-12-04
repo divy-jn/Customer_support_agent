@@ -46,6 +46,7 @@ ALLOWED_SAFE_QUERY_PARAMS = {
 # Ordered strictly from dependents to referenced parents so drops succeed without CASCADE.
 APP_TABLES = (
     "order_delivery_disputes",
+    "claim_resolution_acceptances",
     "claim_photo_routing_decisions",
     "claim_photo_review_routes",
     "claim_photo_reports",
@@ -75,6 +76,7 @@ APP_TABLES = (
 )
 
 APP_FUNCTIONS = (
+    "public.lock_compensation_payment()",
     "public.load_claim_assessment(bigint, uuid)",
     "public.order_triage(bigint, text, uuid, bigint, jsonb)",
     "public.order_triage_issue_options(text)",
