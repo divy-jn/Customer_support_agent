@@ -21,7 +21,7 @@ import uuid
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import jwt
 import uvicorn
@@ -44,6 +44,7 @@ settings.agent_architecture_mode = "v2_all"
 settings.outbox_worker_mode = "disabled"
 settings.outbox_worker_enabled = False
 settings.reconciliation_enabled = False
+settings.support_team_email = "support@example.test"
 
 # Ensure in-memory session storage
 import app.persistence.session as session_module
@@ -137,10 +138,16 @@ import app.routes as routes_module
 import app.email_service as email_module
 import app.websocket.chat_handler as chat_handler_module
 import app.persistence.escalation as escalation_module
+import app.escalation.service as escalation_service_module
 from app.models import EscalationLifecycleStatus
 from app.websocket import rate_limiter
 
-def mock_ensure_durable_escalation_state(session_id, customer_id):
+original_ensure_escalation_state = escalation_module.ensure_durable_escalation_state
+
+
+def e2e_ensure_durable_escalation_state(session_id, customer_id):
+    if demo_gateway is not None and customer_id in (3, 8):
+        return original_ensure_escalation_state(session_id, customer_id)
     return EscalationLifecycleStatus.NONE
 
 
@@ -158,6 +165,8 @@ if demo_port:
         f"http://127.0.0.1:{int(demo_port)}",
         headers={"Authorization": "Bearer " + demo_gateway_token},
     )
+    escalation_module.supabase = demo_gateway
+    escalation_service_module.supabase = demo_gateway
 
 
 class MockQuery:
@@ -222,7 +231,7 @@ async def mock_dev_login(email: str):
     return {"access_token": token, "token_type": "bearer"}
 
 routes_module.dev_login = mock_dev_login
-escalation_module.ensure_durable_escalation_state = mock_ensure_durable_escalation_state
+escalation_module.ensure_durable_escalation_state = e2e_ensure_durable_escalation_state
 tools_module.process_refund = mock_process_refund
 tools_module.cancel_order = mock_cancel_order
 tools_module.lookup_customer = mock_lookup_customer
@@ -471,18 +480,21 @@ def claim_photo_receipt_count(claim_id: uuid.UUID):
 
 
 @app.post("/api/test/e2e/staff-evidence/{receipt_id}")
-def prepare_staff_evidence(receipt_id: uuid.UUID, complete: bool = False):
-    """Attach a real D07 upload to the seeded ticket and optionally complete its check fixtures."""
+def prepare_staff_evidence(
+    receipt_id: uuid.UUID, complete: bool = False, routing_outcome: Literal["specialist", "verified"] | None = None,
+):
+    """Prepare staff evidence or route a completed D07 review using deterministic vision findings."""
     if demo_gateway is None:
         raise HTTPException(503, "Configure the disposable demo gateway first.")
     from psycopg2.extras import Json
-    from app import claim_photo_authenticity, claim_photo_verification, claim_photo_vision
+    from app import claim_photo_authenticity, claim_photo_routing, claim_photo_verification, claim_photo_vision
+    from app.claim_photo_report import report_input_parameters
 
     dsn = settings.database_dsn
     target = validate_demo_database_url(dsn)
     with closing(_connect_validated_target(target)) as conn, conn, conn.cursor() as cur:
         cur.execute(
-            """SELECT ticket.id, chat.id, chat.session_id
+            """SELECT ticket.id, chat.id, chat.session_id, claim.id
                FROM public.claim_photo_receipts receipt
                JOIN public.order_triage_claims claim ON claim.id = receipt.claim_id
                JOIN public.conversations chat ON chat.id = claim.conversation_id
@@ -494,16 +506,22 @@ def prepare_staff_evidence(receipt_id: uuid.UUID, complete: bool = False):
         match = cur.fetchone()
         if match is None:
             raise HTTPException(404, "No disposable D07 receipt matches the test fixture.")
-        ticket_id, chat_id, session_id = match
-        cur.execute("UPDATE public.conversations SET ticket_id = %s WHERE id = %s", (ticket_id, chat_id))
+        ticket_id, chat_id, session_id, claim_id = match
+        if routing_outcome is None:
+            cur.execute("UPDATE public.conversations SET ticket_id = %s WHERE id = %s", (ticket_id, chat_id))
         cur.execute("SELECT id FROM public.tickets WHERE order_id = 5 AND subject = 'Tracking a dispatched phone'")
         empty_ticket_id, = cur.fetchone()
-        if complete:
+        if complete or routing_outcome:
+            verified = routing_outcome == "verified"
             findings = {
                 "product_model": {"status": "supported", "observation": "Photo 1 shows the BassBuds TWS label.",
                                   "photo_positions": [1]},
-                "reported_issue": {"status": "inconclusive", "observation": "The ear tips are outside the frame.",
-                                   "photo_positions": [1]},
+                "reported_issue": {
+                    "status": "supported" if verified else "inconclusive",
+                    "observation": ("Photo 1 shows the packaging and empty ear-tip compartment." if verified
+                                    else "The ear tips are outside the frame."),
+                    "photo_positions": [1],
+                },
                 "invoice_label": {"status": "inconclusive", "observation": "No packing slip is visible.",
                                   "photo_positions": []},
             }
@@ -514,14 +532,53 @@ def prepare_staff_evidence(receipt_id: uuid.UUID, complete: bool = False):
                    ON CONFLICT (analysis_version, receipt_id) DO NOTHING""",
                 (claim_photo_vision.ANALYSIS_VERSION, str(receipt_id), Json(findings)),
             )
-    if complete:
+    if complete or routing_outcome:
+        detector = claim_photo_authenticity.LocalMetadataDetector()
         fingerprint = claim_photo_verification.run_batch(dsn, batch_size=100)
-        authenticity = claim_photo_authenticity.run_batch(
-            dsn, claim_photo_authenticity.LocalMetadataDetector(), batch_size=100,
-        )
+        authenticity = claim_photo_authenticity.run_batch(dsn, detector, batch_size=100)
         if fingerprint.failed or authenticity.failed:
             raise HTTPException(503, "The disposable D07 checks could not be completed.")
+        if routing_outcome:
+            with closing(_connect_validated_target(target)) as conn, conn, conn.cursor() as cur:
+                if not claim_photo_routing._route_claim(
+                    cur, claim_id, detector.identity, report_input_parameters(detector.identity),
+                ):
+                    raise HTTPException(503, "The disposable D07 receipt did not finish routing.")
+            return evidence_handoff_state(receipt_id)
     return {"ticket_id": ticket_id, "session_id": session_id, "empty_ticket_id": empty_ticket_id}
+
+
+@app.get("/api/test/e2e/evidence-handoff/{receipt_id}")
+def evidence_handoff_state(receipt_id: uuid.UUID):
+    """Inspect the stored D07 handoff and takeover through the disposable database."""
+    if demo_gateway is None:
+        raise HTTPException(503, "Configure the disposable demo gateway first.")
+    from app.claim_photo_report import REPORT_VERSION
+
+    target = validate_demo_database_url(settings.database_dsn)
+    with closing(_connect_validated_target(target)) as conn:
+        conn.set_session(readonly=True)
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT chat.session_id, route.ticket_id, COALESCE(state.status, 'NONE'),
+                          (SELECT count(*) FROM public.pending_handoffs h
+                           WHERE h.session_id = chat.session_id AND h.customer_id = claim.customer_id
+                             AND h.payload->>'claim_id' = claim.id::text)
+                   FROM public.claim_photo_receipts receipt
+                   JOIN public.order_triage_claims claim ON claim.id = receipt.claim_id
+                   JOIN public.conversations chat ON chat.id = claim.conversation_id
+                   LEFT JOIN public.claim_photo_review_routes route
+                     ON route.receipt_id = receipt.id AND route.report_version = %s
+                   LEFT JOIN public.session_escalation_state state ON state.session_id = chat.session_id
+                   WHERE receipt.id = %s AND claim.order_id = 7 AND claim.customer_id = 3""",
+                (REPORT_VERSION, str(receipt_id)),
+            )
+            row = cur.fetchone()
+    if row is None:
+        raise HTTPException(404, "No disposable D07 receipt matches the test fixture.")
+    session_id, ticket_id, takeover_status, handoff_count = row
+    return {"session_id": session_id, "ticket_id": ticket_id, "takeover_status": takeover_status,
+            "handoff_count": handoff_count}
 
 
 @app.post("/api/test/e2e/reset")

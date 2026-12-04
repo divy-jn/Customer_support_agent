@@ -56,7 +56,7 @@ function useReceiptProgress(claimId, receiptId, token) {
     const url = `${API_BASE}/api/v1/claims/${encodeURIComponent(claimId)}/photo-receipts/${encodeURIComponent(receiptId)}/processing-status`;
     const controller = new AbortController();
     let timer;
-    let lastStatus = "received";
+    let lastLabel = progressLabels.received;
     let retryDelay = PROGRESS_POLL_MS;
     const current = () => !controller.signal.aborted && getPortalToken("customer") === token;
     const unsubscribe = subscribeToAuth(() => {
@@ -84,11 +84,13 @@ function useReceiptProgress(claimId, receiptId, token) {
         if (body?.receipt_id !== receiptId || !Object.hasOwn(progressLabels, body.processing_status)) {
           throw new Error("Invalid photo progress response.");
         }
-        if (body.processing_status !== lastStatus) {
-          lastStatus = body.processing_status;
-          setConfirmed({ claimId, receiptId, token, status: lastStatus });
+        const label = body.specialist_review_requested === true
+          ? "Specialist review requested" : progressLabels[body.processing_status];
+        if (label !== lastLabel) {
+          lastLabel = label;
+          setConfirmed({ claimId, receiptId, token, label });
         }
-        if (lastStatus === "review_complete") return stop();
+        if (body.processing_status === "review_complete") return stop();
         retryDelay = PROGRESS_POLL_MS;
       } catch {
         if (!current()) return stop();
@@ -103,7 +105,7 @@ function useReceiptProgress(claimId, receiptId, token) {
   }, [claimId, receiptId, token]);
 
   return confirmed && confirmed.claimId === claimId && confirmed.receiptId === receiptId && confirmed.token === token
-    ? progressLabels[confirmed.status] : progressLabels.received;
+    ? confirmed.label : progressLabels.received;
 }
 
 export default function ClaimPhotoUpload({ claimId, token, eligible }) {

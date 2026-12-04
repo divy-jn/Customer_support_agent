@@ -22,10 +22,13 @@ export default function CustomerChatPage() {
   const [reconnecting, setReconnecting] = useState(false);
   const [reconnectCountdown, setReconnectCountdown] = useState(0);
   const [chatMode, setChatMode] = useState("ai"); // "ai" or "human"
+  const [joinedAgent, setJoinedAgent] = useState(null);
   const typingTimeoutRef = useRef(null);
   const [orderHelp, setOrderHelp] = useState(null);
   const customerToken = useSyncExternalStore(subscribeToAuth, getCustomerToken, getServerCustomerToken);
   const activeOrderHelp = orderHelp?.ownerToken === customerToken ? orderHelp : null;
+  const joinedAgentName = joinedAgent && joinedAgent.ownerToken === customerToken && joinedAgent.sessionId === sessionId
+    ? joinedAgent.name : null;
   const [orderHelpPending, setOrderHelpPending] = useState(false);
   const orderHelpInFlight = useRef(false);
 
@@ -97,6 +100,7 @@ export default function CustomerChatPage() {
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
     let repliesBeforeHistory = [];
+    let socketSessionId = savedSession;
 
     ws.onopen = () => {
       if (wsRef.current !== ws) return;
@@ -110,12 +114,15 @@ export default function CustomerChatPage() {
     };
 
     ws.onmessage = (event) => {
-      if (wsRef.current !== ws) return;
+      if (wsRef.current !== ws || getCustomerToken() !== token) return;
       const data = JSON.parse(event.data);
       if (data.type === "ping") return;
 
       if (data.type === "system") {
-        if (data.session_id) setSessionId(data.session_id);
+        if (data.session_id) {
+          socketSessionId = data.session_id;
+          setSessionId(socketSessionId);
+        }
         if (data.mode) setChatMode(data.mode);
         if (Array.isArray(data.history)) {
           setOrderHelp(data.order_triage ? { ...data.order_triage, ownerToken: token } : null);
@@ -158,6 +165,8 @@ export default function CustomerChatPage() {
         });
         setAutoScroll(true);
       } else if (data.type === "mode_change") {
+        const name = data.mode === "human" && typeof data.agent_name === "string" ? data.agent_name.trim() : "";
+        setJoinedAgent(name && socketSessionId ? { name, ownerToken: token, sessionId: socketSessionId } : null);
         setChatMode(data.mode);
         setIsTyping(false);
       } else if (data.type === "typing") {
@@ -210,6 +219,8 @@ export default function CustomerChatPage() {
         localStorage.removeItem("intellisupport_session_id");
         localStorage.removeItem("intellisupport_customer");
         setSessionId(null);
+        setChatMode("ai");
+        setJoinedAgent(null);
         setIdentifiedCustomer(null);
         setMessages([]);
         setOrderHelp(null);
@@ -289,6 +300,8 @@ export default function CustomerChatPage() {
       setOrderHelpPending(false);
       setOrderHelp(null);
       setSessionId(null);
+      setChatMode("ai");
+      setJoinedAgent(null);
       setMessages([]);
       setCustomerHistory(null);
       setHistoryError("");
@@ -442,6 +455,8 @@ export default function CustomerChatPage() {
     setCustomerHistory(null);
     setHistoryError("");
     setSessionId(null);
+    setChatMode("ai");
+    setJoinedAgent(null);
     setIdentifiedCustomer(null);
     setMessages([]);
     orderHelpInFlight.current = false;
@@ -454,6 +469,8 @@ export default function CustomerChatPage() {
 
   // Derived
   const hasMessages = messages.filter((m) => m.role !== "system").length > 0;
+  const humanConnectionStatus = joinedAgentName
+    ? `${joinedAgentName} joined the chat` : "Online — connected to human agent";
 
   return (
     <div className="h-screen flex bg-[var(--bg-primary)] overflow-hidden">
@@ -579,9 +596,9 @@ export default function CustomerChatPage() {
                       : "bg-red-400"
                   }`}
                 />
-                <span className="text-[var(--text-muted)]">
+                <span role="status" className="text-[var(--text-muted)]">
                   {isConnected 
-                    ? chatMode === "human" ? "Online — connected to human agent" : "Online — typically replies instantly" 
+                    ? chatMode === "human" ? humanConnectionStatus : "Online — typically replies instantly"
                     : reconnecting ? "Reconnecting…" : "Offline"}
                 </span>
               </div>

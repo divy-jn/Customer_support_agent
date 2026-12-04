@@ -412,7 +412,9 @@ test("Mira's active receipt ignores a delayed status response for the previous r
       previousReads += 1;
       try {
         await holdPrevious;
-        await route.fulfill({ json: { receipt_id: receiptId, processing_status: "review_complete" } });
+        await route.fulfill({ json: {
+          receipt_id: receiptId, processing_status: "review_complete", specialist_review_requested: true,
+        } });
       } catch {
         // The previous receipt's request can be canceled as soon as the claim changes.
       } finally {
@@ -441,6 +443,7 @@ test("Mira's active receipt ignores a delayed status response for the previous r
     await previousFinished;
     await expect(help.getByText("Reviewing your photos", { exact: true })).toBeVisible();
     await expect(help.getByText("Photo review complete", { exact: true })).toHaveCount(0);
+    await expect(help.getByText("Specialist review requested", { exact: true })).toHaveCount(0);
     expect(previousReads).toBe(1);
   } finally {
     releasePrevious();
@@ -481,6 +484,82 @@ async function staffPage(context) {
   }, access_token);
   return { staff, token: access_token };
 }
+
+async function finishEvidenceReview(request, receiptId, outcome) {
+  const response = await request.post(`${backend}/api/test/e2e/staff-evidence/${receiptId}`, {
+    params: { routing_outcome: outcome },
+  });
+  expect(response.ok(), `Evidence routing fixture failed: ${await response.text()}`).toBeTruthy();
+  return response.json();
+}
+
+function waitForCompletedReview(page, receiptId) {
+  return page.waitForResponse(async (response) => {
+    if (!response.ok() || response.url().match(progressEndpoint)?.[2] !== receiptId) return false;
+    return (await response.json()).processing_status === "review_complete";
+  });
+}
+
+test("Mira's specialist request is restored and only a real takeover announces the named agent", async ({ page, context }) => {
+  const help = await openD07(page);
+  const { receiptId, uploadUrl } = await submitFixturePhoto(page, help);
+  const queued = help.getByRole("status").filter({ hasText: /^Specialist review requested$/ });
+  const connection = page.getByRole("banner").getByRole("status");
+  const completed = waitForCompletedReview(page, receiptId);
+  const handoff = await finishEvidenceReview(page.request, receiptId, "specialist");
+  expect(handoff).toMatchObject({ handoff_count: 1, takeover_status: "NONE" });
+  expect(handoff.ticket_id).toBeGreaterThan(0);
+  const expected = {
+    receipt_id: receiptId, processing_status: "review_complete", specialist_review_requested: true,
+  };
+  expect(await (await completed).json()).toEqual(expected);
+  await expect(queued).toBeVisible();
+  await expect(connection).toHaveText("Online — typically replies instantly");
+
+  const restored = waitForCompletedReview(page, receiptId);
+  await page.reload();
+  expect(await (await restored).json()).toEqual(expected);
+  await expect(queued).toBeVisible();
+  await expect(connection).toHaveText("Online — typically replies instantly");
+  await expectProgressPollingStopped(page);
+
+  const { staff } = await staffPage(context);
+  await staff.routeWebSocket(/\/ws\/agent\//, (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => {
+      const payload = JSON.parse(message);
+      // Supply a distinctive staff display name while using the real takeover RPC and event.
+      server.send(payload.type === "takeover" ? JSON.stringify({ ...payload, agent_name: "Priya" }) : message);
+    });
+  });
+  await staff.goto("/agent/sessions");
+  await staff.getByRole("button", { name: new RegExp(handoff.session_id.slice(0, 8)) }).click();
+  await expect(staff.getByText("AI Assistant Active")).toBeVisible();
+  await expect(connection).not.toContainText("joined the chat");
+  await staff.getByRole("button", { name: "Take Over / Pause AI" }).click();
+  await expect(connection).toHaveText("Priya joined the chat");
+  await expect(queued).toBeVisible();
+  await expect(help).not.toContainText(/NEEDS_REVIEW|FLAGGED|risk_score|verification_status/);
+
+  const stored = await page.request.get(`${backend}/api/test/e2e/evidence-handoff/${receiptId}`);
+  expect(stored.ok()).toBeTruthy();
+  expect(await stored.json()).toEqual({ ...handoff, takeover_status: "ACTIVE" });
+  await expectReceiptCount(page.request, uploadUrl.match(photoEndpoint)[1], 1);
+  await page.getByRole("button", { name: "End Chat" }).click();
+  await expect(queued).toHaveCount(0);
+  await expect(connection).not.toContainText("Priya");
+});
+
+test("a verified D07 receipt shows completion with no specialist request", async ({ page }) => {
+  const help = await openD07(page);
+  const { receiptId } = await submitFixturePhoto(page, help);
+  const completed = waitForCompletedReview(page, receiptId);
+  const handoff = await finishEvidenceReview(page.request, receiptId, "verified");
+  expect(handoff).toMatchObject({ ticket_id: null, handoff_count: 0, takeover_status: "NONE" });
+  expect(await (await completed).json()).toEqual({ receipt_id: receiptId, processing_status: "review_complete" });
+  await expect(help.getByRole("status").filter({ hasText: /^Photo review complete$/ })).toBeVisible();
+  await expect(help.getByText("Specialist review requested", { exact: true })).toHaveCount(0);
+});
 
 test("Mira's live ticket shows D07 photo evidence without entering a receipt ID", async ({ page, context }) => {
   const help = await openD07(page);
