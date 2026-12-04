@@ -433,6 +433,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Install order triage on the local seeded demo without rebuilding or reseeding it.",
     )
     mode.add_argument(
+        "--add-order-mutation-policy",
+        action="store_true",
+        help="Update the idempotent order mutation policy on the local demo.",
+    )
+    mode.add_argument(
         "--add-claim-photos",
         action="store_true",
         help="Install photo evidence storage on the local demo without rebuilding or reseeding it.",
@@ -500,6 +505,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         sections = (
             (args.add_order_triage, "ORDER TRIAGE"),
+            (args.add_order_mutation_policy, "ORDER MUTATION POLICY"),
             (args.add_claim_photos, "CLAIM PHOTOS"),
             (args.add_claim_photo_verification, "CLAIM PHOTO VERIFICATION"),
             (args.add_claim_photo_vision, "CLAIM PHOTO VISION"),

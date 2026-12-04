@@ -224,7 +224,7 @@ def track_order(order_id: int, customer_id: int | None = None) -> str:
 @staff_only
 def cancel_order(order_id: int, client_request_id: str | None = None, customer_id: int | None = None) -> str:
     """
-    Cancel an active order. Only orders with status 'active' can be cancelled.
+    Cancel an active order before it ships.
 
     Args:
         order_id: The numeric ID of the order to cancel.

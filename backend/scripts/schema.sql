@@ -350,8 +350,9 @@ REVOKE EXECUTE ON FUNCTION public.complete_pending_handoff(BIGINT, UUID) FROM PU
 GRANT EXECUTE ON FUNCTION public.get_pending_handoff(BIGINT, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.complete_pending_handoff(BIGINT, UUID) TO service_role;
 
+-- BEGIN ORDER MUTATION POLICY (also applied by rebuild_demo --add-order-mutation-policy)
 -- Generic RPC to execute idempotent operations
-CREATE OR REPLACE FUNCTION execute_idempotent_operation(
+CREATE OR REPLACE FUNCTION public.execute_idempotent_operation(
     p_customer_id BIGINT,
     p_client_request_id UUID,
     p_operation_type TEXT,
@@ -372,6 +373,7 @@ DECLARE
     v_ticket_id BIGINT;
     v_order_status TEXT;
     v_order_customer_id BIGINT;
+    v_order_shipped_at TIMESTAMPTZ;
     v_existing_desc TEXT;
     v_timestamp TEXT;
     v_ticket_owner BIGINT;
@@ -482,16 +484,21 @@ BEGIN
         END IF;
 
     ELSIF p_operation_type = 'cancel_order' THEN
-        -- canonical_target is order_id
-        SELECT status, customer_id INTO v_order_status, v_order_customer_id
-        FROM orders WHERE id = p_canonical_target::BIGINT FOR UPDATE;
-        
-        IF NOT FOUND OR v_order_customer_id != p_customer_id THEN
-            v_result := jsonb_build_object('error', 'Order #' || p_canonical_target || ' not found or does not belong to you');
-        ELSIF v_order_status != 'active' THEN
-            v_result := jsonb_build_object('error', 'Cannot cancel order #' || p_canonical_target || '. Current status: ' || v_order_status || '. Only active orders can be cancelled.');
+        -- demo-retail-v1. Re-read the owned order at confirmation while holding the
+        -- same row lock as fulfillment writes. Cancellation has no age cutoff.
+        SELECT status, shipped_at INTO v_order_status, v_order_shipped_at
+        FROM public.orders
+        WHERE id = p_canonical_target::BIGINT AND customer_id = p_customer_id
+        FOR UPDATE;
+
+        IF NOT FOUND THEN
+            v_result := jsonb_build_object('error', 'Order #' || p_canonical_target
+                || ' not found or does not belong to you. Check your order number in Order help.');
+        ELSIF v_order_status IS DISTINCT FROM 'active' OR v_order_shipped_at IS NOT NULL THEN
+            v_result := jsonb_build_object('error', 'Only active orders can be cancelled, and only before shipment. '
+                || 'Check the order status in Order help or contact support.');
         ELSE
-            UPDATE orders SET status = 'cancelled' WHERE id = p_canonical_target::BIGINT;
+            UPDATE public.orders SET status = 'cancelled' WHERE id = p_canonical_target::BIGINT;
             v_result := jsonb_build_object('status', 'success', 'message', 'Order #' || p_canonical_target || ' has been cancelled');
         END IF;
 
@@ -521,8 +528,9 @@ BEGIN
 END;
 $$;
 
-REVOKE EXECUTE ON FUNCTION execute_idempotent_operation FROM public, anon, authenticated;
-GRANT EXECUTE ON FUNCTION execute_idempotent_operation TO service_role;
+REVOKE EXECUTE ON FUNCTION public.execute_idempotent_operation FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.execute_idempotent_operation TO service_role;
+-- END ORDER MUTATION POLICY
 
 
 -- 7. Outbox Schema for Email Notifications (Slice 3.2)

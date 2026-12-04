@@ -77,7 +77,9 @@ def test_pre_shipment_help_at_fixed_clock(monkeypatch, order_id, offset, address
     assert "pre_shipment" not in response
     message = response["message"]
     assert "You can ask in chat for help cancelling this order." in message
-    assert ("You can ask in chat to change the delivery address." in message) is address_allowed
+    assert ("Contact support promptly to request a change" in message) is address_allowed
+    assert "You can ask in chat to change" not in message
     if explanation is not None:
         assert explanation in message
         assert "less than 60 minutes" in message
+        assert "Contact support if you need help with delivery." in message

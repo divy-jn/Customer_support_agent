@@ -195,6 +195,23 @@ ear tips outside the frame leave the agent to establish whether the accessory
 is missing. The report supplies evidence and review reasons. Resolution
 authority remains with the existing claim process.
 
+## Cancellation and delivery address
+
+Under `demo-retail-v1`, customer chat asks for confirmation before cancelling
+an order. The idempotent database operation locks the authenticated customer's
+order and checks the current status and shipment timestamp before writing. An
+active, unshipped order can be cancelled after processing has started.
+
+An order carries its own shipping address. Order help explains that a change
+can be requested before processing or shipment and strictly less than 60
+minutes after purchase. An eligible customer can contact support. The app
+currently has no write for an order's shipping address or for a customer's
+saved address.
+
+The `ORDER MUTATION POLICY` migration is pending for hosted deployment. Install the updated schema section on existing
+databases. For the local demo, run
+`python -m scripts.rebuild_demo --add-order-mutation-policy` from `backend`.
+
 ## Automatic claim-photo processing
 
 `python -m app.claim_photo_worker` polls PostgreSQL for committed receipts,

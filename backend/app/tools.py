@@ -563,25 +563,22 @@ def track_order(order_id: int, customer_id: int | None = None) -> str:
 @track_tool_call("cancel_order")
 @_supabase_retry
 def cancel_order(order_id: int, customer_id: int | None = None, client_request_id: str | None = None) -> str:
-    """Cancel an active order. Only orders with status 'active' can be cancelled."""
+    """Cancel an active, unshipped order through the idempotent database operation."""
     try:
         if not client_request_id:
             return json.dumps({"error": "client_request_id is required for mutating operations"})
             
         _validate_positive_int(order_id, "order_id")
-        response = supabase.table("orders").select("status, customer_id").eq("id", order_id).execute()
-        if not response.data:
-            return json.dumps({"error": f"Order #{order_id} not found"})
+        response = supabase.table("orders").select("customer_id").eq("id", order_id).execute()
+        owner = response.data[0].get("customer_id") if response.data else None
+        if owner is None or (customer_id is not None and owner != customer_id):
+            return json.dumps({
+                "error": f"Order #{order_id} not found or does not belong to you. Check your order number in Order help.",
+            })
             
-        order_record = response.data[0]
-
-        # Enforce customer ownership if customer_id is supplied
-        if customer_id is not None and order_record.get("customer_id") != customer_id:
-            return json.dumps({"error": f"Order #{order_id} not found or does not belong to you"})
-            
-        actual_customer_id = order_record.get("customer_id")
-        if actual_customer_id is None:
-            return json.dumps({"error": f"Order #{order_id} has no associated customer"})
+        # Omitted identity is supported by staff-only callers. Customer chat always
+        # passes the authenticated identity, which the database checks under lock.
+        actual_customer_id = customer_id if customer_id is not None else owner
 
         payload = {"status": "cancelled"}
             

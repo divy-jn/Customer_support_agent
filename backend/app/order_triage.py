@@ -36,14 +36,14 @@ def _pre_shipment_guidance(order: dict, now: datetime) -> str:
         else "Cancellation help is available for active orders that have yet to ship."
     )
     if can_edit:
-        return f"{cancellation_help} You can ask in chat to change the delivery address."
+        return f"{cancellation_help} Contact support promptly to request a change to this order's delivery address."
 
     address_help = f"Delivery address changes are available for less than {minutes} minutes after purchase, before processing or shipment."
     if now >= cutoff:
         address_help = f"The delivery address change window has closed. {address_help}"
     elif processing:
         address_help = f"Processing has already started. {address_help}"
-    return f"{cancellation_help} {address_help}"
+    return f"{cancellation_help} {address_help} Contact support if you need help with delivery."
 
 
 class TriageInput(BaseModel):
