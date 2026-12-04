@@ -18,6 +18,7 @@ from app.dependencies import (
 from app.claim_photo_report import router as claim_photo_report_router
 from app.claim_photo_status import router as claim_photo_status_router
 from app.claim_photos import router as claim_photos_router
+from app.claim_resolution_offer import router as claim_resolution_offer_router
 from app.config import settings
 from app.supabase_auth import exchange_supabase_token
 
@@ -52,6 +53,7 @@ router = APIRouter()
 router.include_router(claim_photos_router)
 router.include_router(claim_photo_report_router)
 router.include_router(claim_photo_status_router)
+router.include_router(claim_resolution_offer_router)
 auth_router = APIRouter()
 auth_router.add_api_route("/auth/supabase/exchange", exchange_supabase_token, methods=["POST"])
 

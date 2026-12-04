@@ -64,6 +64,8 @@ APP_TABLES = (
     "idempotency_records",
     "conversations",
     "tickets",
+    "payment_compensation_allocations",
+    "payment_compensation_records",
     "payment_records",
     "order_items",
     "orders",
@@ -473,6 +475,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Enable receipt review handoffs on the local demo without rebuilding or reseeding it.",
     )
+    mode.add_argument(
+        "--add-claim-resolution-offers",
+        action="store_true",
+        help="Install the compensation ledger for read-only claim offers without reseeding.",
+    )
     parser.add_argument(
         "--confirm",
         type=str,
@@ -514,6 +521,7 @@ def main(argv: list[str] | None = None) -> int:
             (args.add_claim_photo_report, "CLAIM PHOTO REPORT"),
             (args.add_claim_photo_processing, "CLAIM PHOTO PROCESSING"),
             (args.add_claim_photo_routing, "CLAIM PHOTO ROUTING"),
+            (args.add_claim_resolution_offers, "CLAIM RESOLUTION OFFERS"),
         )
         if section := next((name for enabled, name in sections if enabled), None):
             raw_url = get_demo_database_url()

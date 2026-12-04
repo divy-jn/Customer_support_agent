@@ -1957,5 +1957,39 @@ REVOKE ALL ON public.claim_photo_review_routes, public.claim_photo_routing_decis
     FROM PUBLIC, anon, authenticated, service_role;
 -- END CLAIM PHOTO ROUTING
 
+-- BEGIN CLAIM RESOLUTION OFFERS (also applied independently by rebuild_demo --add-claim-resolution-offers)
+-- A trusted ledger reconciliation must cover the capture and all prior refunds
+-- and credits before this flag is set. Existing payments have unknown coverage.
+ALTER TABLE public.payment_records
+    ADD COLUMN IF NOT EXISTS compensation_history_complete boolean NOT NULL DEFAULT false;
+
+-- Each canonical disbursement is recorded once, even if multiple systems report it.
+-- A missing line allocation or unsettled disbursement requires specialist review.
+CREATE UNIQUE INDEX IF NOT EXISTS order_items_order_id_id_idx ON public.order_items (order_id, id);
+CREATE TABLE IF NOT EXISTS public.payment_compensation_records (
+    compensation_reference text PRIMARY KEY CHECK (btrim(compensation_reference) <> ''),
+    order_id bigint NOT NULL REFERENCES public.payment_records(order_id) ON DELETE CASCADE,
+    kind text NOT NULL CHECK (kind IN ('source_refund', 'store_credit')),
+    state text NOT NULL CHECK (state IN ('pending', 'settled', 'voided')),
+    amount_inr numeric(10, 2) NOT NULL CHECK (amount_inr > 0 AND amount_inr <> 'NaN'::numeric),
+    UNIQUE (order_id, compensation_reference)
+);
+CREATE TABLE IF NOT EXISTS public.payment_compensation_allocations (
+    compensation_reference text NOT NULL,
+    order_id bigint NOT NULL,
+    order_item_id bigint NOT NULL,
+    amount_inr numeric(10, 2) NOT NULL CHECK (amount_inr > 0 AND amount_inr <> 'NaN'::numeric),
+    PRIMARY KEY (compensation_reference, order_item_id),
+    FOREIGN KEY (order_id, compensation_reference)
+        REFERENCES public.payment_compensation_records(order_id, compensation_reference) ON DELETE CASCADE,
+    FOREIGN KEY (order_id, order_item_id) REFERENCES public.order_items(order_id, id)
+        DEFERRABLE INITIALLY DEFERRED
+);
+ALTER TABLE public.payment_compensation_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.payment_compensation_allocations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.payment_compensation_records, public.payment_compensation_allocations
+    FROM PUBLIC, anon, authenticated, service_role;
+-- END CLAIM RESOLUTION OFFERS
+
 -- Force PostgREST to reload schema cache so changes are immediately visible
 NOTIFY pgrst, 'reload schema';

@@ -5,6 +5,7 @@
   "photo_claim_types": ["delivery_damage", "wrong_item", "missing_contents"],
   "accepted_purchase_proof": ["owned_order_number", "invoice", "packing_slip"],
   "delivery_dispute_outcomes": ["investigation", "customer_received"],
+  "automatic_monetary_offer_claim_types": ["wrong_item"],
   "resolution_requires_customer_confirmation": true,
   "refund_destinations": ["original_payment_method", "optional_store_credit"],
   "address_edit_minutes_exclusive": 60,

@@ -187,7 +187,7 @@ REPORT_INPUTS_DIGEST = f"""sha256(convert_to(jsonb_build_array(
     {REPORT_INPUTS_COLUMNS}
 )::text, 'UTF8'))"""
 CURRENT_ROUTING_DECISION = f"""(
-    SELECT 1 FROM public.claim_photo_routing_decisions decision
+    SELECT decision.verification_status FROM public.claim_photo_routing_decisions decision
     WHERE decision.receipt_id = receipt.id AND decision.report_version = %(report)s
       AND decision.inputs_digest = {REPORT_INPUTS_DIGEST}
 )"""

@@ -55,17 +55,17 @@ def _receipt(row) -> PhotoReceipt:
 
 
 @contextmanager
-def _transaction():
+def _transaction(*, readonly: bool = False, unavailable: str = "Photo evidence is temporarily unavailable."):
     try:
         dsn = settings.database_dsn or settings.database_url_sync
         dsn = dsn.replace("postgresql+psycopg2://", "postgresql://", 1)
         with closing(psycopg2.connect(dsn, connect_timeout=5)) as conn, conn, conn.cursor() as cur:
-            conn.set_session(isolation_level="READ COMMITTED")
+            conn.set_session(isolation_level="REPEATABLE READ" if readonly else "READ COMMITTED", readonly=readonly)
             cur.execute("SET LOCAL statement_timeout = '10s'")
             yield cur
     except (psycopg2.Error, ValueError) as exc:
         logger.warning("Claim photo storage unavailable (%s)", type(exc).__name__)
-        raise HTTPException(503, "Photo evidence is temporarily unavailable.") from exc
+        raise HTTPException(503, unavailable) from exc
 
 
 def _claim_facts(cur, customer_id: int, claim_id: str) -> dict:
