@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import claim_photo_authenticity as authenticity, claim_photo_routing as routing
+from app import claim_refund_reconciliation as refund_reconciliation
 from app.config import settings
 from app.main import app
 from app.support_policy import SUPPORT_POLICY
@@ -547,8 +548,61 @@ def test_additive_ledger_schema_preserves_seed_and_real_d07_d19_cases(monkeypatc
         _route(dsn)
         assert "review the photos" in _get(d07).json()["message"]
         assert "payment is still pending" in _get(d19).json()["message"]
+
+        # This choice predates the queue columns and uses the original acceptance shape.
+        acceptance_id = str(uuid4())
+        with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO public.claim_resolution_acceptances
+                       (claim_id, order_id, payment_reference, terms_digest, amount_inr, line_amounts, acceptance)
+                   SELECT claim.id, claim.order_id, payment.transaction_reference, repeat('a', 64), 100.00,
+                          jsonb_build_object(item.id::text, '100.00'),
+                          jsonb_build_object(
+                              'status', 'choice_recorded', 'claim_id', claim.id, 'acceptance_id', %s::uuid,
+                              'receipt_id', receipt.id, 'policy_version', 'legacy', 'currency', 'INR',
+                              'items', jsonb_build_array(jsonb_build_object(
+                                  'line_id', item.id, 'name', 'Ear tips', 'quantity', 1, 'unit_price_inr', '100.00')),
+                              'amount_inr', '100.00', 'accepted_at', now(),
+                              'option', jsonb_build_object(
+                                  'type', 'original_payment_method', 'amount_inr', '100.00',
+                                  'payment_method', payment.payment_method, 'estimated_business_days', '[3,5]'::jsonb,
+                                  'timing_from', 'approval'),
+                              'message', 'We recorded your choice of a refund to your original payment method.')
+                   FROM public.order_triage_claims claim
+                   JOIN public.payment_records payment ON payment.order_id = claim.order_id
+                   JOIN public.order_items item ON item.order_id = claim.order_id AND item.line_number = 1
+                   JOIN public.claim_photo_receipts receipt ON receipt.claim_id = claim.id
+                   WHERE claim.id = %s RETURNING acceptance, line_amounts""",
+                (acceptance_id, d07[1]),
+            )
+            recorded, reserved_lines = cur.fetchone()
+
+        assert rebuild_main(["--add-claim-refund-reconciliation"]) == 0
+        assert rebuild_main(["--add-claim-refund-reconciliation"]) == 0
+        assert _get(d07).json()["message"] == recorded["message"]
+        assert refund_reconciliation.run_batch(dsn) == 1
+        assert refund_reconciliation.run_batch(dsn) == 0
+        assert _get(d07).json()["message"] == "Your refund request is queued for specialist review."
+        with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+            assert _row(
+                cur,
+                """SELECT accepted.acceptance, accepted.line_amounts, ticket.customer_id, ticket.status
+                   FROM public.claim_resolution_acceptances accepted
+                   JOIN public.tickets ticket ON ticket.id = accepted.refund_reconciliation_ticket_id
+                   WHERE accepted.claim_id = %s""",
+                (d07[1],),
+            ) == (recorded, reserved_lines, d07[0], "escalated")
+            assert _row(cur, "SELECT count(*) FROM public.payment_compensation_records") == (0,)
     finally:
         with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
+            if _row(cur, "SELECT to_regclass('public.claim_refund_reconciliation_pending_idx')")[0]:
+                cur.execute(
+                    """DELETE FROM public.tickets WHERE id IN (
+                           SELECT refund_reconciliation_ticket_id FROM public.claim_resolution_acceptances
+                           WHERE claim_id IN (%s, %s)
+                       )""",
+                    (d07[1], d19[1]),
+                )
             cur.execute(
                 """DELETE FROM public.conversations WHERE id IN (
                        SELECT conversation_id FROM public.order_triage_claims WHERE id IN (%s, %s)

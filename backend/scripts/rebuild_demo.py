@@ -483,6 +483,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Install the compensation ledger for read-only claim offers without reseeding.",
     )
+    mode.add_argument(
+        "--add-claim-refund-reconciliation",
+        action="store_true",
+        help="Install refund reconciliation queue links without reseeding.",
+    )
     parser.add_argument(
         "--confirm",
         type=str,
@@ -525,6 +530,7 @@ def main(argv: list[str] | None = None) -> int:
             (args.add_claim_photo_processing, "CLAIM PHOTO PROCESSING"),
             (args.add_claim_photo_routing, "CLAIM PHOTO ROUTING"),
             (args.add_claim_resolution_offers, "CLAIM RESOLUTION OFFERS"),
+            (args.add_claim_refund_reconciliation, "CLAIM REFUND RECONCILIATION"),
         )
         if section := next((name for enabled, name in sections if enabled), None):
             raw_url = get_demo_database_url()

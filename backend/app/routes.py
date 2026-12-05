@@ -20,6 +20,7 @@ from app.claim_photo_status import router as claim_photo_status_router
 from app.claim_photos import router as claim_photos_router
 from app.claim_resolution_offer import router as claim_resolution_offer_router
 from app.claim_credit_issuance import router as claim_credit_issuance_router
+from app.claim_refund_reconciliation import add_staff_details
 from app.config import settings
 from app.supabase_auth import exchange_supabase_token
 
@@ -157,7 +158,10 @@ def list_tickets(limit: int = 50, offset: int = 0, status: TicketStatus = None, 
     if limit <= 0 or offset < 0:
         raise HTTPException(status_code=400, detail="Invalid pagination parameters")
     result = get_all_tickets(limit=limit, offset=offset, status=status.value if status else None)
-    return json.loads(result)
+    data = json.loads(result)
+    if isinstance(data, list):
+        add_staff_details(data)
+    return data
 
 
 @router.get("/tickets/{ticket_id}")
@@ -171,7 +175,8 @@ def get_ticket_detail(ticket_id: int, auth_user: dict = Depends(verify_any_token
     # Enforce ownership: only the ticket owner or an agent can view it
     if auth_user.get("role") == "customer" and data.get("customer_id") != auth_user.get("id"):
         raise HTTPException(status_code=403, detail="Not authorized to access this ticket")
-        
+    if auth_user["role"] in {"agent", "admin"}:
+        add_staff_details([data])
     return data
 
 

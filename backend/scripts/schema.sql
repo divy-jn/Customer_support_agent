@@ -2056,5 +2056,20 @@ ALTER TABLE public.customer_credits ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.customer_credits FROM PUBLIC, anon, authenticated, service_role;
 -- END CLAIM RESOLUTION OFFERS
 
+-- BEGIN CLAIM REFUND RECONCILIATION
+-- The acceptance remains the reservation and work source. Its ticket link is
+-- retained after closure so a completed task is never queued again.
+ALTER TABLE public.claim_resolution_acceptances
+    ADD COLUMN IF NOT EXISTS refund_reconciliation_ticket_id bigint UNIQUE
+        REFERENCES public.tickets(id) DEFERRABLE INITIALLY DEFERRED,
+    ADD COLUMN IF NOT EXISTS refund_reconciliation_next_attempt_at timestamptz NOT NULL DEFAULT now();
+
+CREATE UNIQUE INDEX IF NOT EXISTS claim_resolution_acceptances_acceptance_id_idx
+    ON public.claim_resolution_acceptances (((acceptance->>'acceptance_id')::uuid));
+CREATE INDEX IF NOT EXISTS claim_refund_reconciliation_pending_idx
+    ON public.claim_resolution_acceptances (refund_reconciliation_next_attempt_at, claim_id)
+    WHERE refund_reconciliation_ticket_id IS NULL AND acceptance->'option'->>'type' = 'original_payment_method';
+-- END CLAIM REFUND RECONCILIATION
+
 -- Force PostgREST to reload schema cache so changes are immediately visible
 NOTIFY pgrst, 'reload schema';

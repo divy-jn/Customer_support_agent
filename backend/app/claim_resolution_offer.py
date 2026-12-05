@@ -24,6 +24,7 @@ from app.claim_photo_report import (
     report_input_parameters,
 )
 from app.claim_photos import CustomerId, EVIDENCE_STEP, RequestId, _claim_facts, _transaction
+from app.claim_refund_reconciliation import QUEUED_MESSAGE
 from app.support_policy import SUPPORT_POLICY
 
 router = APIRouter()
@@ -309,6 +310,25 @@ def _recorded_choice(cur, claim_id: str) -> ResolutionAcceptance | None:
     return ResolutionAcceptance.model_validate(row[0]) if row else None
 
 
+def _customer_choice(cur, recorded: ResolutionAcceptance) -> ResolutionAcceptance:
+    if not isinstance(recorded.option, SourceRefund):
+        return recorded
+    cur.execute(
+        """SELECT ticket.status FROM public.claim_resolution_acceptances accepted
+           JOIN public.tickets ticket ON ticket.id = accepted.refund_reconciliation_ticket_id
+           WHERE accepted.claim_id = %s""",
+        (str(recorded.claim_id),),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return recorded
+    message = (
+        "Your refund request was queued for specialist review."
+        if row[0] in {"closed", "closed_inactivity"} else QUEUED_MESSAGE
+    )
+    return recorded.model_copy(update={"message": message})
+
+
 @router.get("/claims/{claim_id}/resolution-offer")
 def get_resolution_offer(
     claim_id: UUID, response: Response, customer_id: CustomerId,
@@ -317,7 +337,7 @@ def get_resolution_offer(
     with _transaction(readonly=True, unavailable=UNAVAILABLE) as cur:
         facts = _claim_facts(cur, customer_id, str(claim_id))
         if recorded := _recorded_choice(cur, str(claim_id)):
-            return recorded
+            return _customer_choice(cur, recorded)
         current = _current_offer(cur, claim_id, customer_id, facts)
         return current.offer if isinstance(current, QuotedOffer) else current
 

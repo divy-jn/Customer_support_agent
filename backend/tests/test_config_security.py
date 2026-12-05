@@ -1,7 +1,13 @@
+from contextlib import nullcontext
+from unittest.mock import AsyncMock
+
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from app import claim_refund_reconciliation, main, tools
 from app.config import Settings
+from app.outbox import lifecycle
 
 
 def _settings(**overrides):
@@ -130,6 +136,43 @@ def test_production_accepts_https_only_supabase_when_direct_workers_are_disabled
     )
     assert settings.app_environment == "production"
     assert not settings.database_dsn
+
+
+@pytest.mark.parametrize("environment", ["development", "production"])
+def test_api_lifespan_without_direct_database_credentials(monkeypatch, caplog, environment):
+    settings = _settings(
+        APP_ENVIRONMENT=environment,
+        DEBUG_MODE=False,
+        JWT_SECRET="unit-test-strong-secret-with-32-plus-characters",
+        APPROVAL_SIGNING_SECRET="unit-test-dedicated-approval-secret-long-enough",
+        SUPPORT_TEAM_EMAIL="support@support-operations.company",
+        DATABASE_PASSWORD="",
+        DATABASE_URL="",
+        OUTBOX_WORKER_ENABLED=False,
+        RECONCILIATION_ENABLED=False,
+    )
+    for module in (main, claim_refund_reconciliation, lifecycle):
+        monkeypatch.setattr(module, "settings", settings)
+
+    # Isolate external transport while exercising FastAPI startup, routing, and shutdown.
+    monkeypatch.setattr(main, "_run_startup_checks", lambda: None)
+    monkeypatch.setattr(main, "transcript_persistence", nullcontext)
+    monkeypatch.setattr(tools, "check_supabase_health", lambda: {"status": "healthy"})
+    poll = AsyncMock()
+    monkeypatch.setattr(claim_refund_reconciliation, "_poll", poll)
+
+    with TestClient(main.app) as client:
+        response = client.get("/health")
+        assert response.status_code == 200
+        assert response.json()["status"] == "healthy"
+
+    poll.assert_not_called()
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == claim_refund_reconciliation.__name__
+    ]
+    assert messages == ["Refund reconciliation queue processing is unavailable without direct PostgreSQL credentials."]
 
 
 def test_production_accepts_explicit_strong_secrets_and_database_password():

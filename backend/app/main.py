@@ -25,6 +25,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.routing import Route
 
 from app.config import settings
+from app.claim_refund_reconciliation import refund_reconciliation_worker
 from app.mcp.http_server import StaffMCP, mcp_http
 from app.routes import auth_router, router as api_router
 from app.websocket.chat_handler import handle_customer_ws, handle_agent_ws
@@ -165,7 +166,7 @@ async def lifespan(app: FastAPI):
         logger.error(f"Outbox worker failed to start: {e}")
 
     try:
-        async with mcp_http.lifespan(mcp_http), transcript_persistence():
+        async with mcp_http.lifespan(mcp_http), transcript_persistence(), refund_reconciliation_worker():
             yield
     finally:
         try:
