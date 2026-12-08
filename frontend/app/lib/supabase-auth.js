@@ -79,3 +79,39 @@ export async function signIn(portal, email, password) {
   window.dispatchEvent(new Event(AUTH_CHANGE));
   return principal;
 }
+
+function recoveryHeaders() {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    throw new Error("Password recovery is unavailable because Supabase Auth is not configured.");
+  }
+  return { "Content-Type": "application/json", apikey: SUPABASE_ANON_KEY };
+}
+
+export async function requestPasswordReset(email) {
+  const redirect = new URL("/reset-password", window.location.origin);
+  const response = await fetch(`${SUPABASE_URL}/auth/v1/recover?redirect_to=${encodeURIComponent(redirect.href)}`, {
+    method: "POST",
+    headers: recoveryHeaders(),
+    body: JSON.stringify({ email: email.trim() }),
+  });
+  if (response.status === 429) throw new Error("Please wait before requesting another link.");
+  if (!response.ok) throw new Error("Could not request a reset email. Please try again.");
+}
+
+export async function resetPassword(token, password) {
+  const response = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    method: "PUT",
+    headers: { ...recoveryHeaders(), Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ password }),
+  });
+  if (!response.ok) {
+    const { code, msg } = await response.json().catch(() => ({}));
+    if (code === "weak_password" || code === "same_password") {
+      throw new Error(msg || "Choose a different, stronger password.");
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("This link is invalid or has expired. Request a new reset link.");
+    }
+    throw new Error("Could not update your password. Please try again.");
+  }
+}

@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 import { useState, useRef, useEffect, useCallback, useSyncExternalStore } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -530,6 +532,7 @@ export default function CustomerChatPage() {
                     className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-xl px-4 py-3 text-sm"
                   />
                 </label>
+                <Link href="/reset-password" className="block text-sm text-indigo-400 underline">Forgot password?</Link>
                 {signInError && <p role="alert" className="text-sm text-red-400">{signInError}</p>}
                 <button
                   type="submit"

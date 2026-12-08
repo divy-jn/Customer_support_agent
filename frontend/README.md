@@ -37,6 +37,10 @@ NEXT_PUBLIC_API_URL=https://api.yourdomain.com
 NEXT_PUBLIC_WS_URL=wss://api.yourdomain.com
 ```
 
+## Password recovery
+
+In Supabase **Authentication → URL Configuration → Redirect URLs**, add the exact frontend URL ending in `/reset-password` for each deployment and `http://localhost:3003/reset-password` for local development. The **Reset password** email template should link to `{{ .ConfirmationURL }}`. The frontend uses the same public Supabase URL and key as sign-in.
+
 ## Development Commands
 
 - `npm run dev`: Start the development server

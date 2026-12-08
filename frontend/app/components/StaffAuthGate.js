@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 import { useState, useSyncExternalStore } from "react";
 import { getStaffRole, signIn, signOut, subscribeToAuth } from "../lib/supabase-auth";
 
@@ -55,6 +57,7 @@ export default function StaffAuthGate({ adminOnly = false, children }) {
                 type="password" autoComplete="current-password" value={password}
                 onChange={(event) => setPassword(event.target.value)} required />
             </label>
+            <Link href="/reset-password" className="block text-sm text-indigo-400 underline">Forgot password?</Link>
             {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
             <button type="submit" disabled={busy} className="rounded-lg bg-indigo-600 p-2 font-medium text-white disabled:opacity-50">
               {busy ? "Signing in…" : "Sign in"}
