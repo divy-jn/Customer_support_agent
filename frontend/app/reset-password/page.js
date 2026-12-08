@@ -1,6 +1,7 @@
-"use client";
+import PasswordRecovery from "./PasswordRecovery";
 
-import dynamic from "next/dynamic";
-
-// Supabase returns the recovery session in the browser-only URL fragment.
-export default dynamic(() => import("./PasswordRecovery"), { ssr: false });
+export default async function ResetPasswordPage({ searchParams }) {
+  const { portal } = await searchParams;
+  const signInPath = portal === "admin" ? "/admin" : portal === "staff" ? "/agent" : "/";
+  return <PasswordRecovery signInPath={signInPath} />;
+}

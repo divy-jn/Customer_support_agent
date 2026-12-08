@@ -1,103 +1,74 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { requestPasswordReset, resetPassword } from "../lib/supabase-auth";
+import { useRouter } from "next/navigation";
+import { useRef, useState } from "react";
+import { resetPassword, verifyResetCode } from "../lib/supabase-auth";
 
 const inputClass = "rounded-lg border border-[var(--border)] bg-[var(--bg-input)] p-2";
-const linkClass = "text-sm text-indigo-400 underline";
 
-export default function PasswordRecovery() {
-  const [token, setToken] = useState(() => {
-    const fragment = new URLSearchParams(window.location.hash.slice(1));
-    return fragment.get("type") === "recovery" && !fragment.has("error")
-      ? fragment.get("access_token") || ""
-      : "";
-  });
-  const [status, setStatus] = useState("form");
+export default function PasswordRecovery({ signInPath }) {
+  const router = useRouter();
+  const recoveryToken = useRef(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(() => {
-    if (!token && (window.location.hash || window.location.search)) {
-      return "This link is invalid or has expired. Request a new reset link.";
-    }
-    return "";
-  });
-
-  useEffect(() => {
-    if (window.location.hash || window.location.search) {
-      window.history.replaceState(window.history.state, "", window.location.pathname);
-    }
-  }, []);
+  const [error, setError] = useState("");
 
   async function submit(event) {
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
     setError("");
-    if (token && fields.get("password") !== fields.get("confirm")) {
+    if (fields.get("password") !== fields.get("confirm")) {
       setError("The passwords do not match.");
       return;
     }
     setBusy(true);
     try {
-      if (token) {
-        await resetPassword(token, fields.get("password"));
-        setToken("");
-        setStatus("updated");
-      } else {
-        await requestPasswordReset(fields.get("email"));
-        setStatus("sent");
+      // Keep the verified session in memory so a password-policy retry doesn't consume another code.
+      if (!recoveryToken.current) {
+        recoveryToken.current = await verifyResetCode(fields.get("email"), fields.get("code"));
       }
+      await resetPassword(recoveryToken.current, fields.get("password"));
+      recoveryToken.current = null;
       form.reset();
+      router.replace(signInPath);
     } catch (err) {
       setError(err.message);
-    } finally {
       setBusy(false);
     }
+  }
+
+  function clearVerification() {
+    recoveryToken.current = null;
+    setError("");
   }
 
   return (
     <main className="grid min-h-screen place-items-center p-6">
       <div className="glass-card grid w-full max-w-sm gap-4 p-6">
         <h1 className="text-xl font-bold">Reset your password</h1>
-        {status === "updated" ? (
-          <p role="status">Your password was updated. Sign in with your new password.</p>
-        ) : status === "sent" ? (
-          <p role="status">If an account exists for that email, you’ll receive a password reset link. Check your inbox and spam folder.</p>
-        ) : (
-          <form key={token ? "update" : "request"} onSubmit={submit} className="grid gap-3">
-            {token ? (
-              <>
-                <label className="grid gap-1">New password
-                  <input className={inputClass} type="password" name="password" autoComplete="new-password" required />
-                </label>
-                <label className="grid gap-1">Confirm new password
-                  <input className={inputClass} type="password" name="confirm" autoComplete="new-password" required />
-                </label>
-              </>
-            ) : (
-              <label className="grid gap-1">Account email
-                <input className={inputClass} type="email" name="email" autoComplete="email" required />
-              </label>
-            )}
+        <p className="text-sm">Enter the private reset code from your demo organizer.</p>
+        <form onSubmit={submit}>
+          <fieldset disabled={busy} className="grid gap-3">
+            <label className="grid gap-1">Account email
+              <input className={inputClass} type="email" name="email" autoComplete="username" onChange={clearVerification} required />
+            </label>
+            <label className="grid gap-1">Reset code
+              <input className={inputClass} type="text" name="code" inputMode="numeric" autoComplete="one-time-code" onChange={clearVerification} required />
+            </label>
+            <label className="grid gap-1">New password
+              <input className={inputClass} type="password" name="password" autoComplete="new-password" required />
+            </label>
+            <label className="grid gap-1">Confirm new password
+              <input className={inputClass} type="password" name="confirm" autoComplete="new-password" required />
+            </label>
             {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
-            <button disabled={busy} className="rounded-lg bg-indigo-600 p-2 text-white disabled:opacity-50">
-              {token ? (busy ? "Updating…" : "Update password") : (busy ? "Sending…" : "Send reset link")}
+            <button type="submit" className="rounded-lg bg-indigo-600 p-2 text-white disabled:opacity-50" disabled={busy}>
+              {busy ? "Saving…" : "Save password"}
             </button>
-          </form>
-        )}
-        {(token || status === "sent") && (
-          <button className={linkClass} disabled={busy} onClick={() => {
-            setToken("");
-            setError("");
-            setStatus("form");
-          }}>Request another reset link</button>
-        )}
-        <nav aria-label="Sign-in options" className="flex flex-wrap gap-3">
-          <Link className={linkClass} href="/">Customer sign-in</Link>
-          <Link className={linkClass} href="/agent">Staff sign-in</Link>
-          <Link className={linkClass} href="/admin">Admin sign-in</Link>
-        </nav>
+          </fieldset>
+        </form>
+        <Link className="text-sm text-indigo-400 underline" href={signInPath}>Back to sign in</Link>
       </div>
     </main>
   );

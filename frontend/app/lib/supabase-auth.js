@@ -87,15 +87,21 @@ function recoveryHeaders() {
   return { "Content-Type": "application/json", apikey: SUPABASE_ANON_KEY };
 }
 
-export async function requestPasswordReset(email) {
-  const redirect = new URL("/reset-password", window.location.origin);
-  const response = await fetch(`${SUPABASE_URL}/auth/v1/recover?redirect_to=${encodeURIComponent(redirect.href)}`, {
+export async function verifyResetCode(email, code) {
+  const response = await fetch(`${SUPABASE_URL}/auth/v1/verify`, {
     method: "POST",
     headers: recoveryHeaders(),
-    body: JSON.stringify({ email: email.trim() }),
+    body: JSON.stringify({ type: "recovery", email: email.trim(), token: code.trim() }),
   });
-  if (response.status === 429) throw new Error("Please wait before requesting another link.");
-  if (!response.ok) throw new Error("Could not request a reset email. Please try again.");
+  if (response.status === 429) throw new Error("Too many attempts. Please try again later.");
+  if (!response.ok) {
+    throw new Error(response.status >= 500
+      ? "Password reset is temporarily unavailable."
+      : "Check the account email and reset code, or ask for a fresh code.");
+  }
+  const { access_token } = await response.json();
+  if (!access_token) throw new Error("Could not verify the reset code.");
+  return access_token;
 }
 
 export async function resetPassword(token, password) {
@@ -110,7 +116,7 @@ export async function resetPassword(token, password) {
       throw new Error(msg || "Choose a different, stronger password.");
     }
     if (response.status === 401 || response.status === 403) {
-      throw new Error("This link is invalid or has expired. Request a new reset link.");
+      throw new Error("This reset session has expired. Use a fresh reset code.");
     }
     throw new Error("Could not update your password. Please try again.");
   }

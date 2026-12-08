@@ -39,7 +39,13 @@ NEXT_PUBLIC_WS_URL=wss://api.yourdomain.com
 
 ## Password recovery
 
-In Supabase **Authentication → URL Configuration → Redirect URLs**, add the exact frontend URL ending in `/reset-password` for each deployment and `http://localhost:3003/reset-password` for local development. The **Reset password** email template should link to `{{ .ConfirmationURL }}`. The frontend uses the same public Supabase URL and key as sign-in.
+For an existing Supabase Auth demo account, the organizer runs the following from `backend` in a private terminal with the usual backend environment and a server-side Supabase admin key:
+
+```bash
+python -m scripts.issue_demo_reset_code demo03@example.test
+```
+
+Give the printed one-time code privately to the tester. They can select **Forgot password?**, enter their account email, code and new password, then **Save password** to return to sign-in. Supabase controls code expiry. Generate a fresh code if needed. This flow does not send email. A customer seed row alone has no Auth password to reset.
 
 ## Development Commands
 
