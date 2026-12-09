@@ -10,7 +10,7 @@ function ConfigRow({ label, value, description }) {
     <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-3">
       <dt className="text-sm font-medium">
         {label}
-        {description && <span className="mt-0.5 block text-xs font-normal text-[var(--text-muted)]">{description}</span>}
+        {description && <span className="mt-0.5 block text-xs font-normal text-[var(--text-quiet)]">{description}</span>}
       </dt>
       <dd className="min-w-0 text-sm text-[var(--text-secondary)] [overflow-wrap:anywhere]">{value ?? "—"}</dd>
     </div>
@@ -19,8 +19,8 @@ function ConfigRow({ label, value, description }) {
 
 function SettingsSection({ title, children }) {
   return (
-    <section className="glass-card min-w-0 space-y-2 p-4 sm:p-5">
-      <h2 className="text-base font-semibold">{title}</h2>
+    <section className="ui-panel min-w-0 space-y-2 p-4 sm:p-5">
+      <h2 className="text-sm font-semibold">{title}</h2>
       {children}
     </section>
   );
@@ -29,8 +29,8 @@ function SettingsSection({ title, children }) {
 function SectionFailure({ message, onRetry }) {
   return (
     <div className="flex flex-wrap items-center gap-3 py-2">
-      <p role="alert" className="text-sm text-red-300">{message}</p>
-      <button type="button" onClick={onRetry} className="btn-secondary min-h-10 px-3 text-sm">Retry</button>
+      <p role="alert" className="text-sm text-[var(--status-danger-ink)]">{message}</p>
+      <button type="button" onClick={onRetry} className="ui-button ui-button-secondary min-h-10 px-3 text-sm">Retry</button>
     </div>
   );
 }
@@ -87,62 +87,63 @@ export default function SettingsPage() {
   const metrics = runtime.data;
 
   return (
-    <div className="mx-auto max-w-4xl space-y-5 px-4 py-5 sm:px-6 lg:px-8">
+    <div className="mx-auto max-w-6xl px-4 py-5 sm:px-6 lg:px-8">
       <header>
-        <h1 className="text-2xl font-semibold tracking-tight">System Settings</h1>
-        <p className="mt-1 text-sm text-[var(--text-secondary)]">Manage the model and review the current environment.</p>
+        <h1 className="text-[22px] font-semibold leading-tight tracking-tight">System Settings</h1>
       </header>
 
-      <DynamicModelSettings />
+      <div className="mt-5 max-w-4xl space-y-5">
+        <DynamicModelSettings />
 
-      <SettingsSection title="Application">
-        {system.failed ? (
-          <SectionFailure message="Could not load the system configuration." onRetry={system.retry} />
-        ) : info ? (
-          <dl className="divide-y divide-[var(--border)]">
-            <ConfigRow label="App version" value={info.app_version} />
-            <ConfigRow label="Python version" value={info.python_version} />
-            <ConfigRow label="Platform" value={info.platform} />
-            <ConfigRow label="API server" value={info.api_host && info.api_port != null ? `${info.api_host}:${info.api_port}` : null} />
-          </dl>
-        ) : <p role="status" className="text-sm text-[var(--text-muted)]">Loading system configuration…</p>}
-      </SettingsSection>
-
-      {info && (
-        <>
-          <SettingsSection title="Logging and tracing">
-            <dl className="divide-y divide-[var(--border)]">
-              <ConfigRow label="Log level" value={info.log_level} />
-              <ConfigRow label="Debug mode" value={enabled(info.debug_mode)} />
-              <ConfigRow label="LangSmith tracing" value={enabled(info.langsmith_tracing)} />
-              <ConfigRow label="LangSmith project" value={info.langsmith_project || null} />
+        <SettingsSection title="Application">
+          {system.failed ? (
+            <SectionFailure message="Could not load the system configuration." onRetry={system.retry} />
+          ) : info ? (
+            <dl className="divide-y divide-[var(--border-subtle)]">
+              <ConfigRow label="App version" value={info.app_version} />
+              <ConfigRow label="Python version" value={info.python_version} />
+              <ConfigRow label="Platform" value={info.platform} />
+              <ConfigRow label="API server" value={info.api_host && info.api_port != null ? `${info.api_host}:${info.api_port}` : null} />
             </dl>
-          </SettingsSection>
+          ) : <p role="status" className="text-sm text-[var(--text-quiet)]">Loading system configuration…</p>}
+        </SettingsSection>
 
-          <SettingsSection title="Integrations">
-            <dl className="divide-y divide-[var(--border)]">
-              <ConfigRow label="Supabase" value={info.supabase_url} description="Customers, tickets, and orders" />
-              {info.pinecone_index_name && <ConfigRow label="Pinecone index" value={info.pinecone_index_name} />}
-              <ConfigRow label="Email service" value={typeof info.email_configured === "boolean" ? (info.email_configured ? "Configured" : "Not configured") : null} />
+        {info && (
+          <>
+            <SettingsSection title="Logging and tracing">
+              <dl className="divide-y divide-[var(--border-subtle)]">
+                <ConfigRow label="Log level" value={info.log_level} />
+                <ConfigRow label="Debug mode" value={enabled(info.debug_mode)} />
+                <ConfigRow label="LangSmith tracing" value={enabled(info.langsmith_tracing)} />
+                <ConfigRow label="LangSmith project" value={info.langsmith_project || null} />
+              </dl>
+            </SettingsSection>
+
+            <SettingsSection title="Integrations">
+              <dl className="divide-y divide-[var(--border-subtle)]">
+                <ConfigRow label="Supabase" value={info.supabase_url} description="Customers, tickets, and orders" />
+                {info.pinecone_index_name && <ConfigRow label="Pinecone index" value={info.pinecone_index_name} />}
+                <ConfigRow label="Email service" value={typeof info.email_configured === "boolean" ? (info.email_configured ? "Configured" : "Not configured") : null} />
+              </dl>
+            </SettingsSection>
+          </>
+        )}
+
+        <SettingsSection title="Runtime metrics since startup">
+          {runtime.failed ? (
+            <SectionFailure message="Could not load runtime metrics." onRetry={runtime.retry} />
+          ) : metrics ? (
+            <dl className="divide-y divide-[var(--border-subtle)]">
+              <ConfigRow label="Model calls" value={numberDisplay(metrics.llm?.total_calls)} />
+              <ConfigRow label="Average model latency" value={metrics.llm?.total_calls > 0 ? numberDisplay(metrics.llm.avg_latency_ms, " ms") : null} />
+              <ConfigRow label="Tool calls" value={numberDisplay(metrics.tools?.total_calls)} />
+              <ConfigRow label="Input tokens" value={numberDisplay(metrics.llm?.total_tokens_in)} />
+              <ConfigRow label="Output tokens" value={numberDisplay(metrics.llm?.total_tokens_out)} />
+              <ConfigRow label="Inputs blocked" value={numberDisplay(metrics.guardrails?.total_input_blocked)} />
             </dl>
-          </SettingsSection>
-        </>
-      )}
-
-      <SettingsSection title="Runtime metrics since startup">
-        {runtime.failed ? (
-          <SectionFailure message="Could not load runtime metrics." onRetry={runtime.retry} />
-        ) : metrics ? (
-          <dl className="divide-y divide-[var(--border)]">
-            <ConfigRow label="Model calls" value={numberDisplay(metrics.llm?.total_calls)} />
-            <ConfigRow label="Average model latency" value={metrics.llm?.total_calls > 0 ? numberDisplay(metrics.llm.avg_latency_ms, " ms") : null} />
-            <ConfigRow label="Tool calls" value={numberDisplay(metrics.tools?.total_calls)} />
-            <ConfigRow label="Input tokens" value={numberDisplay(metrics.llm?.total_tokens_in)} />
-            <ConfigRow label="Output tokens" value={numberDisplay(metrics.llm?.total_tokens_out)} />
-            <ConfigRow label="Inputs blocked" value={numberDisplay(metrics.guardrails?.total_input_blocked)} />
-          </dl>
-        ) : <p role="status" className="text-sm text-[var(--text-muted)]">Loading runtime metrics…</p>}
-      </SettingsSection>
+          ) : <p role="status" className="text-sm text-[var(--text-quiet)]">Loading runtime metrics…</p>}
+        </SettingsSection>
+      </div>
     </div>
   );
 }

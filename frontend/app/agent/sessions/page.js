@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import EmptyState from "../../components/EmptyState";
 import { API_BASE } from "../../lib/api";
 import { agentFetch } from "../../lib/agent-auth";
 import LiveConversation from "./LiveConversation";
@@ -13,9 +12,12 @@ export default function LiveSessionsPage() {
   const [queueError, setQueueError] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const [drafts, setDrafts] = useState({});
+  const [search, setSearch] = useState("");
+  const [escalatedOnly, setEscalatedOnly] = useState(false);
   const queueRequest = useRef(null);
   const sessionButton = useRef(null);
   const detailHeading = useRef(null);
+  const searchInput = useRef(null);
 
   const refresh = useCallback(async () => {
     if (queueRequest.current) return;
@@ -65,7 +67,10 @@ export default function LiveSessionsPage() {
 
   function backToQueue() {
     setSelectedId(null);
-    requestAnimationFrame(() => sessionButton.current?.focus());
+    requestAnimationFrame(() => {
+      const trigger = sessionButton.current?.isConnected ? sessionButton.current : searchInput.current;
+      trigger?.focus();
+    });
   }
 
   const updateDraft = useCallback((sessionId, update) => {
@@ -82,38 +87,70 @@ export default function LiveSessionsPage() {
     )) ?? previous);
   }, []);
 
+  const query = search.trim().toLowerCase();
+  const matches = sessions?.filter((session) => {
+    if (escalatedOnly && !session.escalated) return false;
+    return !query || session.session_id.toLowerCase().includes(query)
+      || session.last_message?.toLowerCase().includes(query);
+  }) ?? [];
+  const filtered = Boolean(query) || escalatedOnly;
+
   return (
     <div className="flex min-h-[calc(100dvh-var(--workspace-mobile-header,0px))] flex-1 flex-col lg:h-dvh lg:min-h-0 lg:flex-row">
       <section
         aria-labelledby="live-queue-heading"
-        className={`${selectedId ? "hidden lg:flex" : "flex"} min-w-0 flex-col border-[var(--border)] bg-[var(--bg-secondary)] lg:w-80 lg:shrink-0 lg:border-r`}
+        className={`${selectedId ? "hidden lg:flex" : "flex"} min-w-0 flex-col border-[var(--border)] bg-[var(--bg-secondary)] lg:w-[19rem] lg:shrink-0 lg:border-r`}
       >
-        <header className="border-b border-[var(--border)] px-4 py-4 lg:px-5">
-          <h1 id="live-queue-heading" className="text-lg font-semibold tracking-tight">Live sessions</h1>
-          {sessions && (
-            <p className="mt-1 text-sm text-[var(--text-muted)]">
-              {sessions.length} active {sessions.length === 1 ? "conversation" : "conversations"}
-            </p>
-          )}
+        <header className="space-y-4 border-b border-[var(--border)] p-4 sm:p-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <h1 id="live-queue-heading" className="text-lg font-semibold tracking-tight">Live sessions</h1>
+            {sessions && (
+              <p className="text-sm tabular-nums text-[var(--text-quiet)]">
+                {filtered ? `${matches.length} of ${sessions.length}` : `${sessions.length} active`}
+              </p>
+            )}
+          </div>
+          <input
+            ref={searchInput}
+            aria-label="Search sessions"
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search sessions"
+            className="ui-input w-full"
+          />
+          <div role="group" aria-label="Filter sessions" className="flex flex-wrap gap-2">
+            <button type="button" aria-pressed={!escalatedOnly} onClick={() => setEscalatedOnly(false)}
+              className={`ui-button min-h-8 px-2.5 text-xs ${escalatedOnly ? "ui-button-ghost" : "ui-button-secondary"}`}>
+              All
+            </button>
+            <button type="button" aria-pressed={escalatedOnly} onClick={() => setEscalatedOnly(true)}
+              className={`ui-button min-h-8 px-2.5 text-xs ${escalatedOnly ? "ui-button-secondary" : "ui-button-ghost"}`}>
+              Escalated
+            </button>
+          </div>
         </header>
 
         {queueError && (
           <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-4 py-3 text-sm">
-            <p role="alert" className="text-amber-300">
+            <p role="alert" className="text-[var(--status-warning-ink)]">
               {sessions ? "Could not refresh the queue. These results may be out of date." : "Could not load active sessions."}
             </p>
-            <button type="button" onClick={refresh} className="min-h-9 rounded-md px-2 font-medium underline">Retry</button>
+            <button type="button" onClick={refresh} className="ui-button ui-button-secondary min-h-9 px-3">Retry</button>
           </div>
         )}
         {!sessions && !queueError && (
-          <p role="status" className="p-4 text-sm text-[var(--text-muted)]">Loading conversations…</p>
+          <p role="status" className="p-4 text-sm text-[var(--text-quiet)]">Loading conversations…</p>
         )}
         {sessions?.length === 0 && !queueError && (
-          <EmptyState title="No active sessions" description="Sessions appear when customers connect." />
+          <p className="px-5 py-8 text-sm text-[var(--text-quiet)]">No active sessions</p>
         )}
-        {sessions?.length > 0 && (
+        {sessions?.length > 0 && matches.length === 0 && (
+          <p role="status" className="px-5 py-8 text-sm text-[var(--text-quiet)]">No sessions match your filters.</p>
+        )}
+        {matches.length > 0 && (
           <ul className="min-h-0 flex-1 overflow-y-auto">
-            {sessions.map((session) => {
+            {matches.map((session) => {
               const active = selectedId === session.session_id;
               return (
                 <li key={session.session_id} className="border-b border-[var(--border)]">
@@ -121,15 +158,15 @@ export default function LiveSessionsPage() {
                     type="button"
                     aria-pressed={active}
                     onClick={(event) => openConversation(event, session.session_id)}
-                    className={`w-full border-l-2 px-4 py-3 text-left transition-colors hover:bg-[var(--bg-card)] ${active ? "border-l-[var(--accent)] bg-[var(--bg-card)]" : "border-l-transparent"}`}
+                    className={`w-full border-l-2 px-4 py-3.5 text-left transition-colors hover:bg-[var(--bg-card)] focus-visible:outline-offset-[-3px] ${active ? "border-l-[var(--accent)] bg-[var(--bg-card)]" : "border-l-transparent"}`}
                   >
                     <span className="flex items-center justify-between gap-2">
                       <span className="truncate text-sm font-medium">
                         {session.last_message || "New conversation"}
                       </span>
-                      {session.escalated && <span className="shrink-0 text-xs font-medium text-amber-300">Escalated</span>}
+                      {session.escalated && <span className="ui-status ui-status-warning shrink-0">Escalated</span>}
                     </span>
-                    <span className="mt-1 block text-xs text-[var(--text-muted)]">
+                    <span className="mt-1.5 block text-xs tabular-nums text-[var(--text-quiet)]">
                       {session.session_id.slice(0, 8)} · {session.message_count} {session.message_count === 1 ? "message" : "messages"}
                     </span>
                   </button>
@@ -151,8 +188,11 @@ export default function LiveSessionsPage() {
           headingRef={detailHeading}
         />
       ) : (
-        <div className="hidden flex-1 items-center justify-center lg:flex">
-          <EmptyState title="Select a conversation" description="Open a session to read the transcript or take over from AI." />
+        <div className="hidden flex-1 items-center justify-center px-6 text-center lg:flex">
+          <div>
+            <h2 className="text-lg font-semibold tracking-tight">Select a conversation</h2>
+            <p className="mt-2 text-sm text-[var(--text-quiet)]">Open a session to read the transcript or take over from AI.</p>
+          </div>
         </div>
       )}
     </div>

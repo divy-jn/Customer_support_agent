@@ -6,9 +6,9 @@ import { API_BASE } from "../lib/api";
 import { agentFetch } from "../lib/agent-auth";
 
 const statuses = {
-  VERIFIED: ["Verified", "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"],
-  NEEDS_REVIEW: ["Needs review", "border-amber-500/30 bg-amber-500/10 text-amber-300"],
-  FLAGGED: ["Flagged", "border-red-500/30 bg-red-500/10 text-red-300"],
+  VERIFIED: ["Verified", "ui-status-success"],
+  NEEDS_REVIEW: ["Needs review", "ui-status-warning"],
+  FLAGGED: ["Flagged", "ui-status-danger"],
 };
 
 const visionLabels = {
@@ -70,8 +70,8 @@ function useEvidenceRequest(path, read = "json", revision = 0) {
 
 function Thumbnail({ path, position }) {
   const result = useEvidenceRequest(path, "thumbnail");
-  if (!result) return <p role="status">Loading thumbnail…</p>;
-  if (result.error) return <p role="alert">Could not load the thumbnail. Close and reopen this photo to retry.</p>;
+  if (!result) return <p role="status" className="text-[var(--text-quiet)]">Loading thumbnail…</p>;
+  if (result.error) return <p role="alert" className="text-[var(--status-warning-ink)]">Could not load the thumbnail. Close and reopen this photo to retry.</p>;
   return (
     <Image
       src={result.value}
@@ -89,10 +89,10 @@ function PhotoDetails({ photo, position, receiptPath, report }) {
   const matches = report?.duplicate_matches.filter((match) => match.position === position) ?? [];
   return (
     <details
-      className="rounded-lg border border-[var(--border)]"
+      className="rounded-md border border-[var(--border)] bg-[var(--bg-secondary)]"
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
-      <summary className="cursor-pointer px-3 py-2 font-medium">Photo {position}</summary>
+      <summary className="min-h-10 cursor-pointer px-3 py-2.5 text-sm font-medium">Photo {position}</summary>
       {open && (
         <div className="space-y-3 px-3 pb-3 pt-1 text-sm text-[var(--text-secondary)]">
           <Thumbnail path={`${receiptPath}/photos/${position}/thumbnail`} position={position} />
@@ -126,20 +126,19 @@ function PhotoDetails({ photo, position, receiptPath, report }) {
 }
 
 function Findings({ report }) {
+  const [label, tone] = statuses[report.verification_status] ?? ["Status unavailable", "ui-status-info"];
   return (
     <>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <span className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${statuses[report.verification_status][1]}`}>
-          {statuses[report.verification_status][0]}
-        </span>
-        <p className="text-sm">Review priority <strong>{report.risk_score}</strong> / 100</p>
+        <span className={`ui-status ${tone}`}>{label}</span>
+        <p className="text-sm tabular-nums text-[var(--text-secondary)]">Review priority <strong className="text-[var(--text-primary)]">{report.risk_score}</strong> / 100</p>
       </div>
-      <p className="break-words text-sm">{report.authenticity_summary}</p>
-      {!report.checks_complete && <p role="status" className="text-sm text-amber-300">Some checks are pending.</p>}
+      <p className="text-sm leading-relaxed wrap-break-word">{report.authenticity_summary}</p>
+      {!report.checks_complete && <p role="status" className="ui-status ui-status-warning">Some checks are pending.</p>}
       {report.vision_findings && (
-        <details className="rounded-lg border border-[var(--border)] px-3 py-2">
-          <summary className="cursor-pointer font-medium">Vision findings</summary>
-          <dl className="mt-2 space-y-2 text-sm text-[var(--text-secondary)]">
+        <details className="rounded-md border border-[var(--border)] bg-[var(--bg-secondary)]">
+          <summary className="min-h-10 cursor-pointer px-3 py-2.5 text-sm font-medium">Vision findings</summary>
+          <dl className="space-y-2 px-3 pb-3 text-sm text-[var(--text-secondary)]">
             {Object.entries(visionLabels).map(([kind, label]) => {
               const finding = report.vision_findings[kind];
               return (
@@ -154,9 +153,9 @@ function Findings({ report }) {
         </details>
       )}
       {report.flags.length > 0 && (
-        <details className="rounded-lg border border-[var(--border)] px-3 py-2">
-          <summary className="cursor-pointer font-medium">Review reasons</summary>
-          <ul className="mt-2 space-y-2 text-sm text-[var(--text-secondary)]">
+        <details className="rounded-md border border-[var(--border)] bg-[var(--bg-secondary)]">
+          <summary className="min-h-10 cursor-pointer px-3 py-2.5 text-sm font-medium">Review reasons</summary>
+          <ul className="space-y-2 px-3 pb-3 text-sm text-[var(--text-secondary)]">
             {report.flags.map((flag) => (
               <li key={flag.code} className="break-words">
                 {flag.reason}{flag.photo_positions.length > 0 && ` · ${photoReference(flag.photo_positions)}`}
@@ -176,8 +175,8 @@ function ReceiptEvidence({ ticketPath, receipt }) {
   const report = result?.value;
   return (
     <div className="space-y-3">
-      {!result && <p role="status">Loading evidence report…</p>}
-      {result?.error && <p role="alert">Could not load the evidence report. Refresh evidence to retry.</p>}
+      {!result && <p role="status" className="text-sm text-[var(--text-quiet)]">Loading evidence report…</p>}
+      {result?.error && <p role="alert" className="text-sm text-[var(--status-warning-ink)]">Could not load the evidence report. Refresh evidence to retry.</p>}
       {report && <Findings report={report} />}
       <div className="space-y-2">
         {Array.from({ length: receipt.photo_count }, (_, index) => {
@@ -201,18 +200,18 @@ function ReceiptList({ ticketId, selected, onSelect }) {
   const selectId = useId();
   const ticketPath = `/tickets/${ticketId}/photo-receipts`;
   const result = useEvidenceRequest(ticketPath);
-  if (!result) return <p role="status">Loading photo submissions…</p>;
-  if (result.error) return <p role="alert">Could not load photo submissions. Refresh evidence to retry.</p>;
+  if (!result) return <p role="status" className="text-sm text-[var(--text-quiet)]">Loading photo submissions…</p>;
+  if (result.error) return <p role="alert" className="text-sm text-[var(--status-warning-ink)]">Could not load photo submissions. Refresh evidence to retry.</p>;
   const receipts = result.value;
   if (!receipts.length) return <p className="text-sm text-[var(--text-secondary)]">No photos have been submitted for this ticket.</p>;
   const receipt = receipts.find((item) => item.receipt_id === selected) ?? receipts[0];
   return (
     <>
       <div className="grid gap-1 text-sm">
-        <label htmlFor={selectId}>Photo submission</label>
+        <label htmlFor={selectId} className="font-medium">Photo submission</label>
         <select
           id={selectId}
-          className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2"
+          className="ui-input w-full"
           value={receipt.receipt_id}
           onChange={(event) => onSelect(event.target.value)}
         >
@@ -232,13 +231,13 @@ function EvidencePanel({ ticketId, revision, onRefresh, children }) {
   const [selection, setSelection] = useState(null);
   const headingId = useId();
   return (
-    <section aria-labelledby={headingId} className="min-w-0 space-y-3 rounded-xl border border-[var(--border)] p-3 sm:p-4">
+    <section aria-labelledby={headingId} className="ui-panel min-w-0 space-y-3 p-3 sm:p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 id={headingId} className="text-base font-semibold">Claim evidence</h4>
         <button
           type="button"
           onClick={onRefresh}
-          className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm hover:bg-[var(--bg-input)]"
+          className="ui-button ui-button-secondary min-h-9 px-3 text-sm"
         >
           Refresh evidence
         </button>
@@ -267,10 +266,10 @@ export function SessionClaimEvidence({ sessionId }) {
   const ticketId = result?.value?.ticket_id;
   return (
     <EvidencePanel ticketId={ticketId} revision={revision} onRefresh={() => refresh((value) => value + 1)}>
-      {!result && <p role="status" className="text-sm">Finding the linked ticket…</p>}
-      {result?.error && <p role="alert" className="text-sm">Could not load the linked ticket. Refresh evidence to retry.</p>}
-      {result?.value && !ticketId && <p className="text-sm">No ticket is linked to this session.</p>}
-      {ticketId && <p className="text-sm font-medium">Ticket #{ticketId}</p>}
+      {!result && <p role="status" className="text-sm text-[var(--text-quiet)]">Finding the linked ticket…</p>}
+      {result?.error && <p role="alert" className="text-sm text-[var(--status-warning-ink)]">Could not load the linked ticket. Refresh evidence to retry.</p>}
+      {result?.value && !ticketId && <p className="text-sm text-[var(--text-quiet)]">No ticket is linked to this session.</p>}
+      {ticketId && <p className="text-sm font-medium tabular-nums">Ticket #{ticketId}</p>}
     </EvidencePanel>
   );
 }

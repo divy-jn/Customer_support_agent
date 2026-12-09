@@ -1,7 +1,5 @@
 "use client";
 
-import React from "react";
-
 /**
  * Accessible, structured Customer Approval Card.
  *
@@ -15,7 +13,6 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
   if (!approval) return null;
 
   const {
-    approval_id,
     action,
     params = {},
     status = "pending",
@@ -36,7 +33,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
     <div
       role="region"
       aria-label={`Approval request for ${actionTitle}`}
-      className="mt-3 pt-3 border-t border-[var(--border)] text-xs space-y-2.5 animate-fade-in"
+      className="mt-3 border-t border-[var(--border-subtle)] pt-3 text-sm"
       data-testid="approval-card"
       data-approval-status={status}
       data-approval-action={action}
@@ -44,19 +41,18 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
     >
       {/* ── 1. PENDING PROPOSAL ── */}
       {status === "pending" && (
-        <div className="bg-indigo-950/40 border border-indigo-500/30 rounded-xl p-3.5 space-y-2.5">
+        <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] border-l-2 border-l-[var(--warning)] bg-[var(--bg-elevated)] p-3.5 shadow-[var(--shadow-float)]">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-indigo-300 flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-indigo-400 animate-pulse" />
+            <span className="font-semibold text-[var(--text-primary)]">
               Confirmation Required: {actionTitle}
             </span>
             {orderId && (
-              <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-mono text-[11px]">
+              <span className="ui-status ui-status-warning font-mono">
                 Order #{orderId}
               </span>
             )}
           </div>
-          <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
             This action modifies your order record. Check the order number before confirming.
           </p>
 
@@ -66,7 +62,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
               disabled={!isLatest}
               onClick={() => onAction && onAction(action, orderId, true)}
               aria-label={`Confirm ${actionTitle} for Order ${orderId}`}
-              className="flex-1 py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs transition-all shadow-md shadow-indigo-600/20 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-indigo-400"
+              className="ui-button ui-button-primary min-h-10 px-3 py-2 text-xs"
             >
               Confirm {actionTitle}
             </button>
@@ -75,7 +71,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
               disabled={!isLatest}
               onClick={() => onAction && onAction(action, orderId, false)}
               aria-label={`Cancel ${actionTitle}`}
-              className="py-2 px-3 rounded-lg bg-[var(--bg-input)] hover:bg-red-500/10 text-[var(--text-muted)] hover:text-red-300 border border-[var(--border)] hover:border-red-500/30 font-medium text-xs transition-all disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-red-400"
+              className="ui-button ui-button-secondary min-h-10 px-3 py-2 text-xs"
             >
               Cancel
             </button>
@@ -85,18 +81,18 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
 
       {/* ── 2. AMBIGUOUS AFFIRMATION (CLARIFICATION) ── */}
       {status === "ambiguous" && (
-        <div className="bg-amber-950/40 border border-amber-500/30 rounded-xl p-3.5 space-y-2">
+        <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] border-l-2 border-l-[var(--warning)] bg-[var(--bg-elevated)] p-3.5 shadow-[var(--shadow-float)]">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-amber-300 flex items-center gap-1.5">
-              <span>⚠️</span> Ambiguous Request — Clarification Needed
+            <span className="font-semibold text-[var(--text-primary)]">
+              Ambiguous Request — Clarification Needed
             </span>
             {orderId && (
-              <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[11px]">
+              <span className="ui-status ui-status-warning font-mono">
                 Order #{orderId}
               </span>
             )}
           </div>
-          <p className="text-[11px] text-amber-200/80 leading-relaxed">
+          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
             Your recent response was ambiguous because of a context switch. Did you intend to confirm {actionTitle} for Order #{orderId}?
           </p>
           <div className="flex flex-wrap gap-2 pt-1">
@@ -105,7 +101,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
               disabled={!isLatest}
               onClick={() => onAction && onAction(action, orderId, true)}
               aria-label={`Explicitly confirm ${actionTitle} for Order ${orderId}`}
-              className="flex-1 py-2 px-3 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium text-xs transition-all shadow-md shadow-amber-600/20 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-amber-400"
+              className="ui-button ui-button-primary min-h-10 px-3 py-2 text-xs"
             >
               Yes, Confirm {actionTitle}
             </button>
@@ -114,7 +110,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
               disabled={!isLatest}
               onClick={() => onAction && onAction(action, orderId, false)}
               aria-label={`Cancel ${actionTitle}`}
-              className="py-2 px-3 rounded-lg bg-[var(--bg-input)] hover:bg-neutral-800 text-[var(--text-muted)] border border-[var(--border)] font-medium text-xs transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+              className="ui-button ui-button-secondary min-h-10 px-3 py-2 text-xs"
             >
               No, Cancel
             </button>
@@ -124,8 +120,8 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
 
       {/* ── 3. EXECUTING WITH AUTHORITATIVE BACKEND ── */}
       {status === "executing" && (
-        <div className="bg-blue-950/40 border border-blue-500/30 rounded-xl p-3 flex items-center gap-2.5 text-blue-200">
-          <span className="w-4 h-4 border-2 border-blue-400/40 border-t-blue-400 rounded-full animate-spin shrink-0" />
+        <div className="flex items-center gap-2.5 rounded-xl border border-[var(--status-info-border)] bg-[var(--status-info-bg)] p-3 text-[var(--status-info-ink)]">
+          <span aria-hidden="true" className="size-4 shrink-0 animate-spin rounded-full border-2 border-[var(--status-info-border)] border-t-[var(--status-info-ink)]" />
           <span className="text-[11px] font-medium">
             We’re processing your request.
           </span>
@@ -134,17 +130,17 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
 
       {/* ── 4. AUTHORITATIVE SUCCESS ── */}
       {status === "succeeded" && authoritative && (
-        <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-xl p-3 space-y-1 text-emerald-200">
-          <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+        <div className="space-y-1 rounded-xl border border-[var(--status-success-border)] bg-[var(--status-success-bg)] p-3 text-[var(--status-success-ink)]">
+          <div className="flex items-center gap-1.5 font-semibold">
             <span aria-hidden="true">✓</span> {actionTitle} confirmed
           </div>
           {orderId && (
-            <p className="text-[11px] text-emerald-200/80">
+            <p className="text-xs">
               We updated order #{orderId}.
             </p>
           )}
           {operation_key && (
-            <div className="pt-1 text-[10px] text-emerald-400/60 font-mono">
+            <div className="break-all pt-1 font-mono text-[11px]">
               Receipt ID: {operation_key}
             </div>
           )}
@@ -153,11 +149,11 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
 
       {/* ── 5. FAILURE ── */}
       {status === "failed" && (
-        <div className="bg-red-950/40 border border-red-500/30 rounded-xl p-3 space-y-1 text-red-200">
-          <div className="flex items-center gap-1.5 font-semibold text-red-300">
+        <div className="space-y-1 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] p-3 text-[var(--status-danger-ink)]">
+          <div className="flex items-center gap-1.5 font-semibold">
             <span>✕</span> {actionTitle} Failed
           </div>
-          <p className="text-[11px] text-red-200/80">
+          <p className="text-xs">
             {error || "We couldn’t complete your request. Contact support for help."}
           </p>
         </div>
@@ -165,11 +161,11 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
 
       {/* ── 6. UNCERTAIN OUTCOME ── */}
       {status === "uncertain" && (
-        <div className="bg-amber-950/40 border border-amber-500/30 rounded-xl p-3 space-y-1 text-amber-200">
-          <div className="flex items-center gap-1.5 font-semibold text-amber-300">
-            <span>⚠️</span> Outcome Uncertain — Verification Active
+        <div className="space-y-1 rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-3 text-[var(--status-warning-ink)]">
+          <div className="font-semibold">
+            Outcome Uncertain — Verification Active
           </div>
-          <p className="text-[11px] text-amber-200/80 leading-relaxed">
+          <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
             We’re checking whether your request went through. Please wait before trying again.
           </p>
         </div>
@@ -177,22 +173,22 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
 
       {/* ── 7. EXPIRED ── */}
       {status === "expired" && (
-        <div className="bg-neutral-900/60 border border-neutral-700/40 rounded-xl p-2.5 text-[11px] text-neutral-400 flex items-center gap-2">
-          <span>⏳</span> Approval request expired. Please ask again if still required.
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
+          Approval request expired. Please ask again if still required.
         </div>
       )}
 
       {/* ── 8. CANCELLED / REJECTED ── */}
       {status === "cancelled" && (
-        <div className="bg-neutral-900/60 border border-neutral-700/40 rounded-xl p-2.5 text-[11px] text-neutral-400 flex items-center gap-2">
-          <span>✕</span> Action cancelled by user.
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
+          Action cancelled by user.
         </div>
       )}
 
       {/* ── 9. ALREADY CLAIMED ── */}
       {status === "already_claimed" && (
-        <div className="bg-neutral-900/60 border border-neutral-700/40 rounded-xl p-2.5 text-[11px] text-neutral-400 flex items-center gap-2">
-          <span>ℹ</span> Action already claimed or completed.
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
+          Action already claimed or completed.
         </div>
       )}
     </div>

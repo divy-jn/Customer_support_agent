@@ -10,7 +10,7 @@ import { agentFetch } from "../../lib/agent-auth";
 const PAGE_SIZE = 50;
 const STATUS_OPTIONS = ["open", "in_progress", "pending_customer", "escalated", "closed", "closed_inactivity"];
 const PRIORITY_OPTIONS = ["low", "medium", "high", "critical"];
-const fieldClass = "min-h-10 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 text-base sm:text-sm";
+const priorityTones = { critical: "ui-status-danger", high: "ui-status-warning" };
 
 function label(value) {
   return value?.replaceAll("_", " ") || "—";
@@ -22,11 +22,15 @@ function lookupError(status, ticketId) {
   return "Could not open the ticket. Please try again.";
 }
 
+function Priority({ value }) {
+  return <span className={`ui-status capitalize ${priorityTones[value] ?? ""}`}>{label(value)}</span>;
+}
+
 function StatusField({ ticket, onChange, updating, className }) {
   return (
     <select aria-label={`Status for ticket #${ticket.id}`} value={ticket.status} disabled={updating}
       onChange={(event) => onChange(ticket.id, event.target.value)}
-      className={`${className} capitalize disabled:opacity-50`}>
+      className={`ui-input ${className} capitalize`}>
       {STATUS_OPTIONS.map((status) => <option key={status} value={status}>{label(status)}</option>)}
     </select>
   );
@@ -157,7 +161,7 @@ export default function TicketsPage() {
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Support tickets</h1>
-          <p className="mt-1 text-sm text-[var(--text-muted)]">Review cases, update status and inspect claim evidence.</p>
+          <p className="mt-1 text-sm text-[var(--text-quiet)]">Review cases, update status and inspect claim evidence.</p>
         </div>
         <form role="search" aria-label="Find a ticket" onSubmit={searchTicket} className="w-full space-y-1.5 sm:w-auto">
           <label htmlFor="ticket-number" className="text-sm font-medium">Ticket number</label>
@@ -165,30 +169,30 @@ export default function TicketsPage() {
             <input id="ticket-number" name="ticketNumber" inputMode="numeric"
               value={searchId} onChange={(event) => { searchRequest.current?.abort(); setSearchId(event.target.value); setSearchState({ status: "idle" }); }} placeholder="Ticket #"
               aria-describedby={searchState.status === "error" ? "ticket-search-error" : undefined}
-              className={`${fieldClass} w-full min-w-0 sm:w-32`} />
-            <button type="submit" disabled={searchState.status === "loading"} className="btn-glow shrink-0 px-4 text-sm disabled:opacity-50">
+              className="ui-input w-full min-w-0 sm:w-32" />
+            <button type="submit" disabled={searchState.status === "loading"} className="ui-button ui-button-primary min-h-9 shrink-0 px-3 text-sm">
               {searchState.status === "loading" ? "Searching…" : "Search"}
             </button>
           </div>
-          {searchState.status === "error" && <p id="ticket-search-error" role="alert" className="text-sm text-red-300">{searchState.message}</p>}
+          {searchState.status === "error" && <p id="ticket-search-error" role="alert" className="rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3 py-2 text-sm text-[var(--status-danger-ink)]">{searchState.message}</p>}
         </form>
       </header>
 
       {selectedTicket && (
-        <section aria-labelledby="ticket-heading" className="glass-card space-y-4 p-4 sm:p-5">
+        <section aria-labelledby="ticket-heading" className="ui-panel space-y-4 p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 id="ticket-heading" ref={detailHeading} tabIndex={-1} className="text-lg font-semibold">Ticket #{selectedTicket.id}</h2>
               <p className="mt-1 break-words text-sm">{selectedTicket.subject}</p>
             </div>
             <button type="button" onClick={() => { setSelectedTicket(null); detailTrigger.current?.focus(); }}
-              className="btn-secondary px-3 py-2 text-sm">Close</button>
+              className="ui-button ui-button-secondary min-h-9 px-3 text-sm">Close</button>
           </div>
           <dl className="grid grid-cols-2 gap-4 text-sm md:grid-cols-4">
-            <div><dt className="text-xs text-[var(--text-muted)]">Customer</dt><dd className="mt-1 break-words font-medium">{selectedTicket.customers?.name || `#${selectedTicket.customer_id}`}</dd></div>
-            <div><dt className="text-xs text-[var(--text-muted)]">Status</dt><dd className="mt-1"><StatusField ticket={selectedTicket} onChange={updateTicketStatus} updating={updating.has(selectedTicket.id)} className={`${fieldClass} max-w-full`} /></dd></div>
-            <div><dt className="text-xs text-[var(--text-muted)]">Priority</dt><dd className="mt-1 capitalize"><span className={`badge badge-${selectedTicket.priority}`}>{label(selectedTicket.priority)}</span></dd></div>
-            <div><dt className="text-xs text-[var(--text-muted)]">Type</dt><dd className="mt-1 capitalize">{label(selectedTicket.type)}</dd></div>
+            <div><dt className="text-xs text-[var(--text-quiet)]">Customer</dt><dd className="mt-1 break-words font-medium">{selectedTicket.customers?.name || `#${selectedTicket.customer_id}`}</dd></div>
+            <div><dt className="text-xs text-[var(--text-quiet)]">Status</dt><dd className="mt-1"><StatusField ticket={selectedTicket} onChange={updateTicketStatus} updating={updating.has(selectedTicket.id)} className="max-w-full" /></dd></div>
+            <div><dt className="text-xs text-[var(--text-quiet)]">Priority</dt><dd className="mt-1 capitalize"><Priority value={selectedTicket.priority} /></dd></div>
+            <div><dt className="text-xs text-[var(--text-quiet)]">Type</dt><dd className="mt-1 capitalize">{label(selectedTicket.type)}</dd></div>
           </dl>
           {selectedTicket.description && <p className="break-words text-sm text-[var(--text-secondary)]">{selectedTicket.description}</p>}
           {selectedTicket.resolution && <div><h3 className="text-sm font-semibold">Resolution</h3><p className="mt-1 break-words text-sm">{selectedTicket.resolution}</p></div>}
@@ -196,41 +200,41 @@ export default function TicketsPage() {
         </section>
       )}
 
-      <section aria-label="Ticket directory" className="glass-card min-w-0 overflow-hidden">
-        <div className="flex flex-wrap items-end gap-3 border-b border-[var(--border)] p-4">
+      <section aria-label="Ticket directory" className="ui-panel min-w-0 overflow-hidden">
+        <div className="flex flex-wrap items-end gap-3 border-b border-[var(--border-subtle)] p-4">
           <label className="grid gap-1 text-sm font-medium">
             Status
-            <select className={`${fieldClass} capitalize`} value={filterStatus} onChange={(event) => changeStatusFilter(event.target.value)}>
+            <select className="ui-input capitalize" value={filterStatus} onChange={(event) => changeStatusFilter(event.target.value)}>
               <option value="">All statuses</option>
               {STATUS_OPTIONS.map((status) => <option key={status} value={status}>{label(status)}</option>)}
             </select>
           </label>
           <label className="grid gap-1 text-sm font-medium">
             Priority on this page
-            <select className={`${fieldClass} capitalize`} value={filterPriority} onChange={(event) => setFilterPriority(event.target.value)}>
+            <select className="ui-input capitalize" value={filterPriority} onChange={(event) => setFilterPriority(event.target.value)}>
               <option value="">All priorities</option>
               {PRIORITY_OPTIONS.map((priority) => <option key={priority} value={priority}>{priority}</option>)}
             </select>
           </label>
           {(filterStatus || filterPriority) && (
-            <button type="button" onClick={() => { changeStatusFilter(""); setFilterPriority(""); }} className="btn-secondary min-h-10 px-3 text-sm">Clear filters</button>
+            <button type="button" onClick={() => { changeStatusFilter(""); setFilterPriority(""); }} className="ui-button ui-button-ghost min-h-9 px-3 text-sm">Clear filters</button>
           )}
         </div>
 
         {directory.status === "loading" && <div className="p-4" role="status"><span className="sr-only">Loading tickets</span><SkeletonTable rows={6} cols={4} /></div>}
         {directory.status === "error" && (
           <div className="space-y-3 p-4">
-            <p role="alert" className="text-sm text-red-300">Could not load the ticket list.</p>
-            <button type="button" onClick={() => setRevision((current) => current + 1)} className="btn-secondary px-3 py-2 text-sm">Retry tickets</button>
+            <p role="alert" className="rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3 py-2 text-sm text-[var(--status-danger-ink)]">Could not load the ticket list.</p>
+            <button type="button" onClick={() => setRevision((current) => current + 1)} className="ui-button ui-button-secondary min-h-9 px-3 text-sm">Retry tickets</button>
           </div>
         )}
         {directory.status === "ready" && (
           <>
             {filteredTickets.length ? (
-              <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Support tickets table">
+              <div className="max-h-[65dvh] overflow-auto" tabIndex={0} role="region" aria-label="Support tickets table">
                 <table className="w-full border-collapse text-left text-sm">
-                  <thead className="text-xs font-medium text-[var(--text-muted)]">
-                    <tr className="border-b border-[var(--border)]">
+                  <thead className="sticky top-0 z-10 bg-[var(--bg-subtle)] text-xs font-semibold text-[var(--text-secondary)]">
+                    <tr className="border-b border-[var(--border-subtle)]">
                       <th scope="col" className="px-4 py-3">Subject</th>
                       <th scope="col" className="px-2 py-3">Status</th>
                       <th scope="col" className="px-3 py-3">Priority</th>
@@ -240,17 +244,17 @@ export default function TicketsPage() {
                   </thead>
                   <tbody>
                     {filteredTickets.map((ticket) => (
-                      <tr key={ticket.id} className="border-b border-[var(--border)] last:border-b-0 hover:bg-[var(--bg-input)]">
+                      <tr key={ticket.id} className="border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-subtle)]">
                         <td className="px-4 py-3">
                           <button type="button" onClick={(event) => chooseTicket(ticket, event.currentTarget)}
-                            className="break-words text-left font-medium hover:underline">{ticket.subject}</button>
-                          <span className="mt-1 block text-xs text-[var(--text-muted)]">#{ticket.id}</span>
+                            className="ui-link break-words text-left font-medium">{ticket.subject}</button>
+                          <span className="mt-1 block text-xs tabular-nums text-[var(--text-quiet)]">#{ticket.id}</span>
                         </td>
                         <td className="px-2 py-3">
                           <StatusField ticket={ticket} onChange={updateTicketStatus} updating={updating.has(ticket.id)}
-                            className="max-w-[6.5rem] rounded-md border border-[var(--border)] bg-[var(--bg-input)] px-1.5 py-2 text-sm sm:max-w-none" />
+                            className="max-w-[6.5rem] sm:max-w-none" />
                         </td>
-                        <td className="px-3 py-3"><span className={`badge badge-${ticket.priority} capitalize`}>{label(ticket.priority)}</span></td>
+                        <td className="px-3 py-3"><Priority value={ticket.priority} /></td>
                         <td className="hidden px-3 py-3 capitalize text-[var(--text-secondary)] sm:table-cell">{label(ticket.type)}</td>
                         <td className="hidden px-4 py-3 tabular-nums text-[var(--text-secondary)] sm:table-cell">{ticket.satisfaction_rating == null ? "—" : `${ticket.satisfaction_rating}/5`}</td>
                       </tr>
@@ -259,16 +263,16 @@ export default function TicketsPage() {
                 </table>
               </div>
             ) : (
-              <p className="p-5 text-sm text-[var(--text-muted)]">{filterPriority ? "No tickets match this priority on the current page." : "No tickets to show on this page."}</p>
+              <p className="p-5 text-sm text-[var(--text-quiet)]">{filterPriority ? "No tickets match this priority on the current page." : "No tickets to show on this page."}</p>
             )}
-            <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] p-4">
-              <p role="status" className="text-xs text-[var(--text-muted)]">
+            <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] p-4">
+              <p role="status" className="text-xs text-[var(--text-quiet)]">
                 Page {pageIndex + 1} · {filteredTickets.length} of {directory.tickets.length} on this page
               </p>
               {(pageIndex > 0 || directory.hasMore) && (
                 <nav aria-label="Ticket pages" className="flex gap-2">
-                  <button type="button" disabled={!pageIndex} onClick={() => setPageIndex((current) => current - 1)} className="btn-secondary px-3 py-2 text-sm disabled:opacity-50">Previous</button>
-                  <button type="button" disabled={!directory.hasMore} onClick={() => setPageIndex((current) => current + 1)} className="btn-secondary px-3 py-2 text-sm disabled:opacity-50">Next</button>
+                  <button type="button" disabled={!pageIndex} onClick={() => setPageIndex((current) => current - 1)} className="ui-button ui-button-secondary min-h-9 px-3 text-sm">Previous</button>
+                  <button type="button" disabled={!directory.hasMore} onClick={() => setPageIndex((current) => current + 1)} className="ui-button ui-button-secondary min-h-9 px-3 text-sm">Next</button>
                 </nav>
               )}
             </footer>

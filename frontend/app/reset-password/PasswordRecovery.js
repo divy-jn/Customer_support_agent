@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import ThemeToggle from "../components/ThemeToggle";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { resetPassword, verifyResetCode } from "../lib/supabase-auth";
 
-const inputClass = "form-input";
+const inputClass = "ui-input";
 
 export default function PasswordRecovery({ signInPath }) {
   const router = useRouter();
@@ -50,18 +51,19 @@ export default function PasswordRecovery({ signInPath }) {
   }
 
   return (
-    <main className="grid min-h-dvh place-items-center p-4 sm:p-6">
-      <div className="glass-card grid w-full max-w-md gap-4 p-6 sm:p-8">
-        <p className="text-sm font-semibold text-[var(--accent-hover)]">Support Team</p>
-        <h1 className="text-2xl font-semibold tracking-tight">Reset your password</h1>
+    <main className="auth-shell">
+      <ThemeToggle className="auth-theme" />
+      <div className="auth-card grid gap-4">
+        <p className="auth-wordmark">Support Team</p>
+        <h1 className="text-[22px] font-semibold">Reset your password</h1>
         <p id="reset-code-help" className="text-sm text-[var(--text-secondary)]">Use the one-time code your demo organizer gave you for this email address.</p>
         <form onSubmit={submit}>
-          <fieldset disabled={busy} className="grid gap-3">
+          <fieldset disabled={busy} className="grid gap-4">
             <label className="grid gap-1">Account email
               <input className={inputClass} type="email" name="email" autoComplete="username" onChange={clearVerification} required />
             </label>
             <label className="grid gap-1">Reset code
-              <input className={inputClass} type="text" name="code" inputMode="numeric" autoComplete="one-time-code" aria-describedby="reset-code-help" onChange={clearVerification} required />
+              <input className={inputClass} type="text" name="code" style={{ fontFamily: "var(--font-mono)" }} inputMode="numeric" autoComplete="one-time-code" aria-describedby="reset-code-help" onChange={clearVerification} required />
             </label>
             <label className="grid gap-1">New password
               <input className={inputClass} type="password" name="password" autoComplete="new-password" required />
@@ -70,13 +72,13 @@ export default function PasswordRecovery({ signInPath }) {
               <input className={inputClass} type="password" name="confirm" autoComplete="new-password" ref={confirmInput}
                 aria-invalid={mismatch || undefined} aria-describedby={mismatch ? "reset-error" : undefined} required />
             </label>
-            {error && <p id="reset-error" role="alert" className="text-sm text-red-300">{error}</p>}
-            <button type="submit" className="btn-glow min-h-11 p-2" disabled={busy}>
+            {error && <p id="reset-error" role="alert" className="text-sm text-[var(--status-danger-ink)]">{error}</p>}
+            <button type="submit" className="ui-button ui-button-primary min-h-11 w-full p-2" disabled={busy}>
               {busy ? "Saving…" : "Save password"}
             </button>
           </fieldset>
         </form>
-        <Link className="text-sm text-[var(--accent-hover)] underline underline-offset-4" href={signInPath}>Back to sign in</Link>
+        <Link className="ui-link text-sm" href={signInPath}>Back to sign in</Link>
       </div>
     </main>
   );

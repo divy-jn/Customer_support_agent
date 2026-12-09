@@ -64,21 +64,21 @@ export function DynamicModelSettings() {
   }
 
   return (
-    <section aria-labelledby="model-settings-title" className="glass-card min-w-0 space-y-4 p-4 sm:p-5">
+    <section aria-labelledby="model-settings-title" className="ui-panel min-w-0 space-y-4 p-4 sm:p-5">
       <header>
-        <h2 id="model-settings-title" className="text-base font-semibold">AI Model</h2>
+        <h2 id="model-settings-title" className="text-sm font-semibold">AI Model</h2>
         {current && <p className="mt-1 text-sm text-[var(--text-secondary)]">{providerNames[current.provider] || current.provider}</p>}
       </header>
       {loadError ? (
         <div className="flex flex-wrap items-center gap-3">
-          <p role="alert" className="text-sm text-red-300">Could not load the current model settings.</p>
-          <button type="button" className="btn-secondary min-h-10 px-3 text-sm" onClick={() => {
+          <p role="alert" className="text-sm text-[var(--status-danger-ink)]">Could not load the current model settings.</p>
+          <button type="button" className="ui-button ui-button-secondary min-h-10 px-3 text-sm" onClick={() => {
             setLoadError(false);
             setLoadAttempt((attempt) => attempt + 1);
           }}>Retry</button>
         </div>
       ) : !current ? (
-        <p role="status" className="text-sm text-[var(--text-muted)]">Loading model settings…</p>
+        <p role="status" className="text-sm text-[var(--text-quiet)]">Loading model settings…</p>
       ) : (
         <form onSubmit={save} className="space-y-4">
           <p className="text-sm text-[var(--text-secondary)] [overflow-wrap:anywhere]">
@@ -92,20 +92,20 @@ export function DynamicModelSettings() {
                   setDraft(event.target.value);
                   setNotice(null);
                 }}
-                className="min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 font-mono text-sm"
+                className="ui-input w-full font-mono"
               />
               <datalist id="model-suggestions">
                 {(current.available_models || []).map((suggestion) => <option key={suggestion} value={suggestion} />)}
               </datalist>
             </div>
             <button type="submit" disabled={!canSave}
-              className="btn-glow min-h-10 px-4 text-sm">
+              className="ui-button ui-button-primary min-h-10 px-4 text-sm">
               {saving ? "Saving…" : "Save changes"}
             </button>
           </div>
-          <p id="model-setting-hint" className="text-xs text-[var(--text-muted)]">The selected model takes effect on the next turn.</p>
+          <p id="model-setting-hint" className="text-xs text-[var(--text-quiet)]">The selected model takes effect on the next turn.</p>
           {notice && (
-            <p role={notice.error ? "alert" : "status"} className={`text-sm ${notice.error ? "text-red-300" : "text-emerald-300"}`}>
+            <p role={notice.error ? "alert" : "status"} className={`text-sm ${notice.error ? "text-[var(--status-danger-ink)]" : "text-[var(--status-success-ink)]"}`}>
               {notice.message}
             </p>
           )}

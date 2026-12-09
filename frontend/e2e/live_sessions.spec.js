@@ -16,10 +16,36 @@ async function mockQueue(page) {
         last_message: index ? "When will my parcel arrive?" : "Can you check my order?",
         message_count: 1,
         mode: "human",
+        escalated: index === 1,
       })),
     },
   }));
 }
+
+test("filters the live queue by session search and escalation", async ({ page }) => {
+  await mockQueue(page);
+  await page.goto("/agent/sessions");
+  const queue = page.getByRole("region", { name: "Live sessions" });
+  const first = queue.getByRole("button", { name: /Can you check my order/ });
+  const second = queue.getByRole("button", { name: /When will my parcel arrive/ });
+  const search = queue.getByRole("searchbox", { name: "Search sessions" });
+  await expect(first).toBeVisible();
+  await expect(second).toBeVisible();
+
+  await search.fill("001");
+  await expect(first).toBeVisible();
+  await expect(second).toHaveCount(0);
+  await queue.getByRole("button", { name: "Escalated", exact: true }).click();
+  await expect(queue.getByRole("status")).toHaveText("No sessions match your filters.");
+  await search.fill("parcel");
+  await expect(first).toHaveCount(0);
+  await expect(second).toBeVisible();
+
+  await queue.getByRole("button", { name: "All", exact: true }).click();
+  await search.clear();
+  await expect(first).toBeVisible();
+  await expect(second).toBeVisible();
+});
 
 test("uses server mode, lets agents edit a saved reply, and delivers one message", async ({ page }) => {
   await mockQueue(page);

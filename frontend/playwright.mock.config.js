@@ -7,6 +7,7 @@ export default defineConfig({
     "supabase_auth.spec.js",
     "password_recovery.spec.js",
     "workspace.spec.js",
+    "theme.spec.js",
     "live_sessions.spec.js",
     "admin_workspace.spec.js",
     "agent_workspace.spec.js",

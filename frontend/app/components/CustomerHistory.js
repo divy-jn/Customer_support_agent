@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 
-const cardClass = "space-y-1 rounded-lg border border-[var(--border)] bg-[var(--bg-card)] p-3";
+const rowClass = "space-y-1 py-3";
 
 export default function CustomerHistory({ customer, history, error, onClose, onRetry }) {
   const panelRef = useRef(null);
@@ -52,10 +52,10 @@ export default function CustomerHistory({ customer, history, error, onClose, onR
           }
         }
       }}
-      className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-sm flex-col border-l border-[var(--border)] bg-[var(--bg-secondary)] p-0 text-[var(--text-primary)] outline-none open:flex backdrop:bg-black/60 lg:static lg:w-88 lg:shrink-0"
+      className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-none flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0 text-[var(--text-primary)] outline-none open:flex backdrop:bg-black/35 sm:max-w-sm lg:static lg:w-88 lg:shrink-0"
     >
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-3">
-        <h2 id="customer-history-heading" className="text-base font-semibold">Support history</h2>
+      <div className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-2">
+        <h2 id="customer-history-heading" className="text-sm font-semibold">Support history</h2>
         <button
           type="button"
           onClick={() => {
@@ -63,26 +63,26 @@ export default function CustomerHistory({ customer, history, error, onClose, onR
             onClose();
           }}
           aria-label="Close history"
-          className="min-h-10 rounded-lg border border-[var(--border)] px-3 text-sm font-medium hover:bg-[var(--bg-input)]"
+          className="ui-button ui-button-secondary px-3 py-2 text-sm"
         >
           Close
         </button>
       </div>
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-5">
         {customer && (
-          <div className={cardClass}>
-            <p className="break-words font-semibold">{customer.name}</p>
+          <div className="space-y-0.5 border-b border-[var(--border-subtle)] pb-4">
+            <p className="break-words text-sm font-semibold">{customer.name}</p>
             <p className="break-words text-sm text-[var(--text-secondary)]">{customer.email}</p>
           </div>
         )}
 
         {error ? (
-          <div className="space-y-3 rounded-lg border border-red-500/30 bg-red-950/30 p-3">
-            <p role="alert" className="text-sm text-red-200">{error}</p>
+          <div className="space-y-3 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] p-3">
+            <p role="alert" className="text-sm text-[var(--status-danger-ink)]">{error}</p>
             <button
               type="button"
               onClick={onRetry}
-              className="min-h-10 rounded-lg border border-[var(--border)] px-3 text-sm font-medium hover:bg-[var(--bg-input)]"
+              className="ui-button ui-button-secondary px-3 py-2 text-sm"
             >
               Retry history
             </button>
@@ -94,13 +94,13 @@ export default function CustomerHistory({ customer, history, error, onClose, onR
             <section aria-labelledby="customer-tickets-heading">
               <h3 id="customer-tickets-heading" className="mb-2 text-sm font-semibold">Recent tickets</h3>
               {history.recent_tickets?.length > 0 ? (
-                <ul className="space-y-2">
+                <ul className="divide-y divide-[var(--border-subtle)]">
                   {history.recent_tickets.map((ticket) => (
-                    <li key={ticket.id} className={cardClass}>
+                    <li key={ticket.id} className={rowClass}>
                       <p className="break-words text-sm font-medium">#{ticket.id} · {ticket.subject}</p>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className={`badge badge-${ticket.status}`}>{ticket.status?.replaceAll("_", " ") || "Status unavailable"}</span>
-                        <time dateTime={ticket.created_at} className="text-xs text-[var(--text-secondary)]">
+                        <time dateTime={ticket.created_at} className="text-xs text-[var(--text-quiet)]">
                           {new Date(ticket.created_at).toLocaleDateString()}
                         </time>
                       </div>
@@ -115,9 +115,9 @@ export default function CustomerHistory({ customer, history, error, onClose, onR
             <section aria-labelledby="customer-orders-heading">
               <h3 id="customer-orders-heading" className="mb-2 text-sm font-semibold">Recent orders</h3>
               {history.recent_orders?.length > 0 ? (
-                <ul className="space-y-2">
+                <ul className="divide-y divide-[var(--border-subtle)]">
                   {history.recent_orders.map((order) => (
-                    <li key={order.id} className={cardClass}>
+                    <li key={order.id} className={rowClass}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-sm font-medium">Order #{order.id}</p>
                         <span className="text-xs font-medium capitalize text-[var(--text-secondary)]">{order.status}</span>

@@ -116,45 +116,42 @@ export default function KnowledgeBasePage() {
   return (
     <div className="mx-auto max-w-6xl space-y-5 px-4 py-5 sm:px-6 lg:px-8">
       <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Knowledge Base</h1>
-          <p className="mt-1 text-sm text-[var(--text-secondary)]">Review the documents available to the support assistant.</p>
-        </div>
+        <h1 className="text-[22px] font-semibold leading-tight tracking-tight">Knowledge Base</h1>
         <button type="button" disabled={indexing || directory.status !== "ready" || !directory.documents.length}
-          onClick={reindex} className="btn-secondary min-h-10 px-3 text-sm">
+          onClick={reindex} className="ui-button ui-button-secondary min-h-10 px-3 text-sm">
           {indexing ? "Re-indexing…" : "Re-index knowledge base"}
         </button>
       </header>
       {indexing && <p role="status" className="text-sm text-[var(--text-secondary)]">Updating the search index…</p>}
-      {indexMessage && <p role={indexMessage.error ? "alert" : "status"} className={`text-sm ${indexMessage.error ? "text-red-300" : "text-emerald-300"}`}>{indexMessage.text}</p>}
+      {indexMessage && <p role={indexMessage.error ? "alert" : "status"} className={`text-sm ${indexMessage.error ? "text-[var(--status-danger-ink)]" : "text-[var(--status-success-ink)]"}`}>{indexMessage.text}</p>}
 
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(12rem,1fr)_minmax(0,2.2fr)]">
-        <section aria-labelledby="knowledge-documents" className={`glass-card min-w-0 overflow-hidden ${selection ? "hidden lg:block" : ""}`}>
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
-            <h2 id="knowledge-documents" className="text-base font-semibold">Documents</h2>
+        <section aria-labelledby="knowledge-documents" className={`ui-panel min-w-0 overflow-hidden ${selection ? "hidden lg:block" : ""}`}>
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
+            <h2 id="knowledge-documents" className="text-sm font-semibold">Documents</h2>
             {directory.status === "ready" && (
-              <span className="text-sm tabular-nums text-[var(--text-muted)]">{directory.documents.length}</span>
+              <span className="text-sm tabular-nums text-[var(--text-quiet)]">{directory.documents.length}</span>
             )}
           </div>
-          {directory.status === "loading" && <p role="status" className="p-4 text-sm text-[var(--text-muted)]">Loading documents…</p>}
+          {directory.status === "loading" && <p role="status" className="p-4 text-sm text-[var(--text-quiet)]">Loading documents…</p>}
           {directory.status === "error" && (
             <div className="space-y-2 p-4 text-sm">
-              <p role="alert" className="text-red-300">Could not load the document list.</p>
-              <button type="button" onClick={reloadDocuments} className="btn-secondary min-h-10 px-3">Retry</button>
+              <p role="alert" className="text-[var(--status-danger-ink)]">Could not load the document list.</p>
+              <button type="button" onClick={reloadDocuments} className="ui-button ui-button-secondary min-h-10 px-3">Retry</button>
             </div>
           )}
           {directory.status === "ready" && !directory.documents.length && (
-            <p className="px-4 py-5 text-sm text-[var(--text-muted)]">No documents are available.</p>
+            <p className="px-4 py-5 text-sm text-[var(--text-quiet)]">No documents are available.</p>
           )}
           {!!directory.documents.length && (
-            <ul className="divide-y divide-[var(--border)]">
+            <ul className="divide-y divide-[var(--border-subtle)]">
               {directory.documents.map((document) => (
                 <li key={document.filename}>
                   <button type="button" aria-pressed={selection?.filename === document.filename}
                     onClick={(event) => selectDocument(document.filename, event.currentTarget)}
-                    className="w-full space-y-1 px-4 py-3 text-left hover:bg-[var(--bg-input)] focus-visible:-outline-offset-2 aria-pressed:bg-[var(--bg-input)]">
+                    className="w-full space-y-1 px-4 py-3 text-left hover:bg-[var(--bg-subtle)] focus-visible:-outline-offset-2 aria-pressed:bg-[var(--accent-soft)]">
                     <span className="block text-sm font-medium [overflow-wrap:anywhere]">{document.filename}</span>
-                    <span className="block text-xs text-[var(--text-muted)]">
+                    <span className="block text-xs text-[var(--text-quiet)]">
                       {(document.size_bytes / 1024).toFixed(1)} KB · {new Date(document.modified_at).toLocaleDateString()}
                     </span>
                   </button>
@@ -164,32 +161,32 @@ export default function KnowledgeBasePage() {
           )}
         </section>
 
-        <section aria-labelledby="knowledge-reader" className={`glass-card min-w-0 ${selection ? "" : "hidden lg:block"}`}>
+        <section aria-labelledby="knowledge-reader" className={`ui-panel min-w-0 ${selection ? "" : "hidden lg:block"}`}>
           {selection ? (
             <>
-              <div className="space-y-3 border-b border-[var(--border)] px-4 py-3 sm:px-5">
+              <div className="space-y-3 border-b border-[var(--border-subtle)] px-4 py-3 sm:px-5">
                 <button type="button" onClick={() => selectDocument(null)}
-                  className="btn-secondary min-h-10 px-3 text-sm lg:hidden">Back to documents</button>
+                  className="ui-button ui-button-ghost min-h-10 px-3 text-sm lg:hidden">Back to documents</button>
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h2 id="knowledge-reader" ref={readerTitle} tabIndex={-1} className="min-w-0 font-semibold [overflow-wrap:anywhere]">
+                  <h2 id="knowledge-reader" ref={readerTitle} tabIndex={-1} className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">
                     {selection.filename}
                   </h2>
                   {currentPreview?.status === "ready" && (
-                    <button type="button" onClick={copyDocument} className="btn-secondary min-h-10 px-3 text-sm">Copy document</button>
+                    <button type="button" onClick={copyDocument} className="ui-button ui-button-secondary min-h-10 px-3 text-sm">Copy document</button>
                   )}
                 </div>
-                {copyMessage && <p role={copyMessage.error ? "alert" : "status"} className="text-sm text-[var(--text-secondary)]">{copyMessage.text}</p>}
+                {copyMessage && <p role={copyMessage.error ? "alert" : "status"} className={`text-sm ${copyMessage.error ? "text-[var(--status-danger-ink)]" : "text-[var(--status-success-ink)]"}`}>{copyMessage.text}</p>}
               </div>
-              <div className="p-4 text-sm leading-relaxed text-[var(--text-secondary)] [overflow-wrap:anywhere] sm:p-5">
+              <div className="p-4 text-sm text-[var(--text-secondary)] [overflow-wrap:anywhere] sm:p-5">
                 {!currentPreview && <p role="status">Loading document…</p>}
                 {currentPreview?.status === "error" && (
                   <div className="space-y-2">
-                    <p role="alert" className="text-red-300">Could not load this document.</p>
-                    <button type="button" onClick={() => selectDocument(selection.filename)} className="btn-secondary min-h-10 px-3">Retry document</button>
+                    <p role="alert" className="text-[var(--status-danger-ink)]">Could not load this document.</p>
+                    <button type="button" onClick={() => selectDocument(selection.filename)} className="ui-button ui-button-secondary min-h-10 px-3">Retry document</button>
                   </div>
                 )}
                 {currentPreview?.status === "ready" && (
-                  <article className="markdown-body space-y-3 [&_a]:underline [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto">
+                  <article className="markdown-body space-y-3 [&_a]:text-[var(--accent)] [&_a]:underline [&_h1]:text-base [&_h1]:font-semibold [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto">
                     <ReactMarkdown skipHtml>{currentPreview.content}</ReactMarkdown>
                   </article>
                 )}
@@ -197,8 +194,8 @@ export default function KnowledgeBasePage() {
             </>
           ) : (
             <div className="space-y-1 p-5">
-              <h2 id="knowledge-reader" className="text-base font-semibold">Document preview</h2>
-              <p className="text-sm text-[var(--text-muted)]">Select a document to read it.</p>
+              <h2 id="knowledge-reader" className="text-sm font-semibold">Document preview</h2>
+              <p className="text-sm text-[var(--text-quiet)]">Select a document to read it.</p>
             </div>
           )}
         </section>

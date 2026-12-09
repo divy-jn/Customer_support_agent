@@ -13,8 +13,8 @@ const progressLabels = {
   review_complete: "Photo review complete",
 };
 const acceptedTypes = ["image/jpeg", "image/png"];
-const buttonClass = "rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 text-sm hover:border-indigo-500 disabled:opacity-50";
-const pickerClass = `${buttonClass} inline-block cursor-pointer peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-indigo-500 peer-disabled:opacity-50`;
+const buttonClass = "ui-button ui-button-secondary px-3 py-2 text-sm";
+const pickerClass = `${buttonClass} cursor-pointer peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--text-primary)] peer-disabled:opacity-50`;
 
 function selectionError(files) {
   if (files.length > 4) return "Choose up to 4 photos.";
@@ -213,8 +213,8 @@ export default function ClaimPhotoUpload({ claimId, token, eligible }) {
             disabled={uploading} onClick={() => setOpen(!open)}>
             Upload photos
           </button>
-          <form id={panelId} hidden={!open} onSubmit={submit} className="space-y-3 text-sm">
-            <p id={limitsId}>Choose 1–4 still JPEG or PNG photos, up to 5 MiB each and 12 MiB total.</p>
+          <form id={panelId} hidden={!open} onSubmit={submit} className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-sm">
+            <p id={limitsId} className="text-[var(--text-secondary)]">Choose 1–4 still JPEG or PNG photos, up to 5 MiB each and 12 MiB total.</p>
             <input id={inputId} type="file" name="photos" multiple
               accept="image/jpeg,image/png,.jpg,.jpeg,.png"
               className="peer sr-only"
@@ -233,9 +233,9 @@ export default function ClaimPhotoUpload({ claimId, token, eligible }) {
             {files.length > 0 && (
               <ul aria-label="Selected photos" className="space-y-1">
                 {files.map((file, index) => (
-                  <li key={`${key}-${index}`} className="flex items-center justify-between gap-2">
+                  <li key={`${key}-${index}`} className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] py-1 last:border-b-0">
                     <span className="min-w-0 break-all">{file.name}</span>
-                    <button type="button" className="shrink-0 rounded px-2 py-2 underline disabled:opacity-50"
+                    <button type="button" className="ui-button ui-button-ghost shrink-0 px-2 py-2 text-sm"
                       aria-label={`Remove ${file.name}`} disabled={uploading}
                       onClick={() => changeSelection(files.filter((_, position) => position !== index))}>
                       Remove
@@ -244,14 +244,14 @@ export default function ClaimPhotoUpload({ claimId, token, eligible }) {
                 ))}
               </ul>
             )}
-            {(invalid || error) && <p id={errorId} role="alert">{invalid || error}</p>}
-            <button type="submit" className={`${buttonClass} block`} disabled={!key || Boolean(invalid) || uploading || checking}>
+            {(invalid || error) && <p id={errorId} role="alert" className="text-[var(--status-danger-ink)]">{invalid || error}</p>}
+            <button type="submit" className="ui-button ui-button-primary px-3 py-2 text-sm" disabled={!key || Boolean(invalid) || uploading || checking}>
               {uncertain ? "Retry photos" : "Submit photos"}
             </button>
           </form>
         </>
       )}
-      <p role="status" className="text-sm font-semibold">
+      <p role="status" className="empty:hidden text-sm font-medium text-[var(--text-secondary)]">
         {receipt ? progressLabel : uploading ? "Uploading…" : ""}
       </p>
     </div>

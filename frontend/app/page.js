@@ -8,6 +8,7 @@ import ApprovalCard from "./components/ApprovalCard";
 import OrderTriage from "./components/OrderTriage";
 import CustomerHistory from "./components/CustomerHistory";
 import PasswordResetNotice from "./components/PasswordResetNotice";
+import ThemeToggle from "./components/ThemeToggle";
 import { API_BASE, WS_BASE } from "./lib/api";
 import { closeTranscriptSocket, humanReplyFromEvent, mergeHumanReply, mergeTranscript } from "./lib/transcript.mjs";
 import { getPortalToken, signIn, signOutIfCurrent, subscribeToAuth } from "./lib/supabase-auth";
@@ -447,15 +448,15 @@ function CustomerChat({ customerToken, endSession }) {
     ? `${joinedAgentName} joined the chat` : "Support team is replying";
 
   return (
-    <div className="flex h-dvh min-h-0 overflow-hidden bg-[var(--bg-primary)]">
+    <div className="flex h-dvh min-h-0 overflow-hidden bg-[var(--bg-canvas)]">
       <div className="relative flex min-w-0 flex-1 flex-col">
-        <header className="shrink-0 border-b border-[var(--border)] bg-[var(--bg-secondary)]">
-          <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 sm:px-6">
+        <header className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          <div className="mx-auto grid min-h-[55px] max-w-5xl grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-2 sm:px-6">
             <div className="min-w-0">
-              <h1 ref={chatHeadingRef} tabIndex={-1} className="text-base font-semibold tracking-tight">Customer support</h1>
-              <div className="mt-1 flex items-center gap-1.5 text-xs">
-                <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${isConnected ? "bg-emerald-400" : "bg-amber-400"}`} />
-                <span role="status" className="text-[var(--text-secondary)]">
+              <h1 ref={chatHeadingRef} tabIndex={-1} className="text-sm font-semibold tracking-tight focus:outline-none">Customer support</h1>
+              <div className="mt-0.5 flex items-center gap-1.5 text-xs">
+                <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${isConnected ? "bg-[var(--status-success-ink)]" : "bg-[var(--status-warning-ink)]"}`} />
+                <span role="status" className="text-[var(--text-quiet)]">
                   {isConnected
                     ? chatMode === "human" ? humanConnectionStatus : "Online — typically replies instantly"
                     : reconnecting ? "Reconnecting…" : "Connecting…"}
@@ -463,7 +464,7 @@ function CustomerChat({ customerToken, endSession }) {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-2">
               {identifiedCustomer && (
                 <button
                   type="button"
@@ -472,7 +473,7 @@ function CustomerChat({ customerToken, endSession }) {
                   aria-label={`View history for ${identifiedCustomer.name}`}
                   aria-expanded={drawerOpen}
                   aria-controls={drawerOpen ? "customer-history" : undefined}
-                  className="min-h-10 rounded-lg border border-[var(--border)] px-3 text-sm font-medium hover:bg-[var(--bg-input)]"
+                  className="ui-button ui-button-secondary px-2 py-2 text-xs sm:px-3 sm:text-sm"
                 >
                   History
                 </button>
@@ -480,15 +481,16 @@ function CustomerChat({ customerToken, endSession }) {
               <button
                 type="button"
                 onClick={endChat}
-                className="min-h-10 rounded-lg px-3 text-sm font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-input)] hover:text-[var(--text-primary)]"
+                className="ui-button ui-button-ghost px-2 py-2 text-xs sm:px-3 sm:text-sm"
               >
                 End Chat
               </button>
+              <ThemeToggle />
             </div>
           </div>
         </header>
         {reconnecting && (
-          <p className="shrink-0 border-b border-amber-500/30 bg-amber-950/30 px-4 py-2 text-center text-xs text-amber-200">
+          <p className="shrink-0 border-b border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-4 py-2 text-center text-xs text-[var(--status-warning-ink)]">
             Connection lost. Retrying{reconnectCountdown > 0 ? ` in ${reconnectCountdown}s` : " now"}.
           </p>
         )}
@@ -497,19 +499,19 @@ function CustomerChat({ customerToken, endSession }) {
         <main
           ref={messagesContainerRef}
           onScroll={handleScroll}
-          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6 sm:py-8"
+          className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6 sm:px-6 sm:py-8"
         >
-          <div className="max-w-3xl mx-auto space-y-4">
+          <div className="mx-auto max-w-[740px] space-y-5">
 
             {!hasMessages && !activeOrderHelp && (
-              <section aria-labelledby="chat-start-heading" className="mx-auto max-w-lg rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] p-5 sm:mt-10 sm:p-7">
-                <h2 id="chat-start-heading" className="text-xl font-semibold tracking-tight">How can we help?</h2>
-                <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              <section aria-labelledby="chat-start-heading" className="mx-auto max-w-xl pb-4 pt-7 text-center sm:pt-16">
+                <h2 id="chat-start-heading" className="text-[22px] font-semibold tracking-tight">How can we help?</h2>
+                <div className="mt-5 flex flex-wrap justify-center gap-2">
                   <button
                     type="button"
                     onClick={() => sendOrderHelp({ kind: "open" })}
                     disabled={!isConnected || orderHelpPending}
-                    className="min-h-11 rounded-lg bg-indigo-600 px-3 py-2 text-left text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50 sm:col-span-2"
+                    className="ui-button ui-button-secondary min-h-10 rounded-full! px-3 py-2 text-sm"
                   >
                     Help with an order
                   </button>
@@ -519,7 +521,7 @@ function CustomerChat({ customerToken, endSession }) {
                       key={suggestion}
                       onClick={() => sendSuggestion(suggestion)}
                       disabled={!isConnected}
-                      className="min-h-11 rounded-lg border border-[var(--border)] px-3 py-2 text-left text-sm font-medium hover:bg-[var(--bg-input)] disabled:opacity-50"
+                      className="ui-button ui-button-secondary min-h-10 rounded-full! px-3 py-2 text-sm"
                     >
                       {suggestion}
                     </button>
@@ -538,37 +540,34 @@ function CustomerChat({ customerToken, endSession }) {
                   msg.role === "customer" ? "chat-bubble-customer" : "chat-bubble-agent"
                 }`}
               >
-                {/* Agent avatar */}
-                {msg.role === "agent" && (
-                  <div aria-hidden="true" className="mr-2 mt-1 flex size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg-input)] text-[10px] font-bold text-[var(--text-secondary)]">
-                    {msg.human_agent ? "CS" : "AI"}
-                  </div>
-                )}
-
                 <div
-                  className={`min-w-0 max-w-[90%] break-words rounded-2xl px-3 py-3 sm:max-w-[78%] sm:px-4 ${
+                  className={`min-w-0 max-w-[90%] break-words rounded-xl px-3.5 py-3 sm:max-w-[82%] sm:px-4 ${
                     msg.role === "customer"
-                      ? "rounded-br-md bg-indigo-600 text-white"
+                      ? "bg-[var(--chat-customer-bg)] text-[var(--chat-customer-ink)]"
                       : msg.role === "system"
-                      ? "bg-[var(--bg-card)]/50 text-[var(--text-muted)] text-center text-[11px] mx-auto border border-[var(--border)]/50 rounded-full px-4 py-1.5"
+                      ? "mx-auto bg-[var(--bg-subtle)] text-center text-xs text-[var(--text-quiet)]"
                       : msg.role === "error"
-                      ? "bg-red-950/30 border border-red-500/20 text-red-300 text-sm"
-                      : "bg-[var(--bg-card)] border border-[var(--border)] text-[var(--text-primary)] rounded-bl-md"
+                      ? "border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)]"
+                      : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
                   }`}
                 >
-                  {/* Human Agent badge */}
                   {msg.role === "agent" && (
-                    <div className="mb-1.5">
-                      <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                    <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="text-xs font-medium text-[var(--text-quiet)]">
                         {msg.human_agent ? msg.agent_name || "Support agent" : "AI assistant"}
                       </span>
+                      {msg.human_agent && (
+                        <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-quiet)]">
+                          Human support
+                        </span>
+                      )}
                     </div>
                   )}
 
                   {/* Content */}
                   {msg.role === "agent" ? (
                     <div
-                      className="text-sm leading-relaxed whitespace-pre-wrap markdown-body"
+                      className="markdown-body whitespace-pre-wrap text-sm leading-[1.55]"
                     >
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
                       {msg.approval && (
@@ -580,17 +579,17 @@ function CustomerChat({ customerToken, endSession }) {
                       )}
                     </div>
                   ) : (
-                    <p className="text-sm leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                    <p className="whitespace-pre-wrap text-sm leading-[1.55]">{msg.content}</p>
                   )}
 
                   {/* Timestamp + status */}
                   {msg.timestamp && msg.role !== "system" && (
                     <div className={`flex items-center gap-1.5 mt-1.5 ${msg.role === "customer" ? "justify-end" : ""}`}>
-                      <span className={`text-[10px] ${msg.role === "customer" ? "text-white/90" : "text-[var(--text-muted)]"}`}>
+                      <span className={`text-[11px] tabular-nums ${msg.role === "customer" ? "text-white/75" : "text-[var(--text-quiet)]"}`}>
                         {new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                       </span>
                       {msg.role === "customer" && msg.status && (
-                        <span className="text-[10px] text-white/90">
+                        <span className="text-[11px] text-white/75">
                           {msg.status === "sent" ? "✓" : msg.status === "delivered" ? "✓✓" : ""}
                         </span>
                       )}
@@ -603,14 +602,11 @@ function CustomerChat({ customerToken, endSession }) {
             {/* Typing indicator */}
             {isTyping && (
               <div className="flex justify-start chat-bubble-agent">
-                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center text-white text-[10px] font-bold mr-2 mt-1 shrink-0 shadow-md shadow-indigo-500/20">
-                  AI
-                </div>
-                <div role="status" className="bg-[var(--bg-card)] border border-[var(--border)] rounded-xl px-4 py-3 flex items-center gap-1.5">
+                <div role="status" className="flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
                   <span className="sr-only">Support is preparing a reply</span>
-                  <span className="w-2 h-2 rounded-full bg-indigo-400 typing-dot" />
-                  <span className="w-2 h-2 rounded-full bg-indigo-400 typing-dot" />
-                  <span className="w-2 h-2 rounded-full bg-indigo-400 typing-dot" />
+                  <span className="typing-dot size-1.5 rounded-full bg-[var(--text-quiet)]" />
+                  <span className="typing-dot size-1.5 rounded-full bg-[var(--text-quiet)]" />
+                  <span className="typing-dot size-1.5 rounded-full bg-[var(--text-quiet)]" />
                 </div>
               </div>
             )}
@@ -625,25 +621,23 @@ function CustomerChat({ customerToken, endSession }) {
 
           </div>
         </main>
-        {!autoScroll && (
-          <button
-            type="button"
-            onClick={() => setAutoScroll(true)}
-            className="absolute bottom-32 right-4 z-10 rounded-full border border-[var(--border)] bg-[var(--bg-card)] px-3 py-2 text-xs font-medium shadow-lg sm:right-6"
-          >
-            Jump to latest
-          </button>
-        )}
-
-        {/* Input Bar */}
-        <div className="shrink-0 border-t border-[var(--border)] bg-[var(--bg-secondary)] pb-[env(safe-area-inset-bottom)]">
-          <form onSubmit={sendMessage} className="mx-auto max-w-3xl px-4 py-3 sm:px-6">
+        <div className="relative shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[env(safe-area-inset-bottom)] sm:px-6">
+          {!autoScroll && (
+            <button
+              type="button"
+              onClick={() => setAutoScroll(true)}
+              className="ui-button ui-button-secondary absolute right-4 bottom-full z-10 mb-3 px-3 py-2 text-xs sm:right-6"
+            >
+              Jump to latest
+            </button>
+          )}
+          <form onSubmit={sendMessage} className="mx-auto max-w-[740px] py-3">
             {(hasMessages || activeOrderHelp) && (
               <button
                 type="button"
                 onClick={() => sendOrderHelp({ kind: "open" })}
                 disabled={!isConnected || orderHelpPending}
-                className="mb-2 min-h-9 rounded-lg border border-[var(--border)] px-3 text-sm font-medium hover:bg-[var(--bg-input)] disabled:opacity-50"
+                className="ui-button ui-button-ghost mb-2 -ml-2 px-2 py-1.5 text-sm"
               >
                 Help with an order
               </button>
@@ -657,18 +651,19 @@ function CustomerChat({ customerToken, endSession }) {
                   onChange={(e) => setInput(e.target.value)}
                   placeholder={isConnected ? "Type your message..." : "Connecting..."}
                   disabled={!isConnected}
-                  className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-3 py-3 text-base sm:text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all disabled:opacity-50"
+                  className="ui-input min-h-11 w-full text-base sm:text-sm"
                 />
               </div>
               <button
                 type="submit"
                 disabled={!input.trim() || !isConnected}
                 aria-label="Send message"
-                className="group flex size-11 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-40"
+                className="ui-button ui-button-primary size-11 shrink-0 p-0"
               >
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
-                  className="w-5 h-5 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform"
+                  aria-hidden="true"
+                  className="size-4"
                   viewBox="0 0 24 24"
                   fill="currentColor"
                 >
@@ -676,7 +671,7 @@ function CustomerChat({ customerToken, endSession }) {
                 </svg>
               </button>
             </div>
-            <p className="mt-2 text-xs text-[var(--text-muted)]">AI replies can make mistakes.</p>
+            <p className="mt-2 text-[11px] text-[var(--text-quiet)]">AI replies can make mistakes.</p>
           </form>
         </div>
       </div>
@@ -724,10 +719,11 @@ function CustomerSignIn({ notice }) {
   };
 
   return (
-    <main className="grid min-h-dvh place-items-center bg-[var(--bg-primary)] px-4 py-8">
-      <section className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] p-6 sm:p-8">
-        <p className="mb-2 text-sm font-semibold text-[var(--accent-hover)]">Customer support</p>
-        <h1 ref={signInHeadingRef} tabIndex={-1} className="text-2xl font-semibold tracking-tight">Sign in for support</h1>
+    <main className="auth-shell">
+      <ThemeToggle className="auth-theme" />
+      <section className="auth-card">
+        <p className="auth-wordmark mb-5">Customer support</p>
+        <h1 ref={signInHeadingRef} tabIndex={-1} className="text-[22px] font-semibold tracking-tight focus:outline-none">Sign in for support</h1>
         <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
           Track an order, check a ticket, or talk to the support team.
         </p>
@@ -743,7 +739,7 @@ function CustomerSignIn({ notice }) {
               required
               value={customerEmail}
               onChange={(event) => setCustomerEmail(event.target.value)}
-              className="min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 text-base"
+              className="ui-input min-h-11 w-full text-base sm:text-sm"
             />
           </label>
           <label className="grid gap-1.5 text-sm font-medium">
@@ -754,18 +750,18 @@ function CustomerSignIn({ notice }) {
               required
               value={customerPassword}
               onChange={(event) => setCustomerPassword(event.target.value)}
-              className="min-h-11 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 text-base"
+              className="ui-input min-h-11 w-full text-base sm:text-sm"
             />
           </label>
-          {signInError && <p role="alert" className="text-sm text-red-300">{signInError}</p>}
+          {signInError && <p role="alert" className="text-sm text-[var(--status-danger-ink)]">{signInError}</p>}
           <button
             type="submit"
             disabled={identifying || !customerEmail.trim() || !customerPassword}
-            className="min-h-11 w-full rounded-lg bg-indigo-600 px-4 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+            className="ui-button ui-button-primary min-h-11 w-full px-4 text-sm"
           >
             {identifying ? "Signing in…" : "Sign in"}
           </button>
-          <Link href="/reset-password" className="inline-flex min-h-10 items-center text-sm font-medium text-[var(--accent-hover)] underline underline-offset-4">
+          <Link href="/reset-password" className="ui-link inline-flex min-h-9 items-center text-sm underline">
             Forgot password?
           </Link>
         </form>

@@ -19,6 +19,40 @@ const connectionLabels = {
   disconnected: "Disconnected",
 };
 
+const messageAppearance = {
+  customer: { label: "Customer", styles: "ml-auto border-transparent bg-[var(--bg-input)]" },
+  support: { label: "Support agent", styles: "border-[var(--border)] border-l-[var(--accent)] bg-[var(--bg-card)]" },
+  assistant: { label: "AI assistant", styles: "border-[var(--border)] bg-[var(--bg-secondary)]" },
+  system: { label: "System", styles: "mx-auto border-transparent text-[var(--text-quiet)]" },
+};
+
+function ConversationMessage({ message }) {
+  let sender = "assistant";
+  if (message.role === "customer") sender = "customer";
+  else if (message.role === "system") sender = "system";
+  else if (message.human_agent) sender = "support";
+
+  const { label, styles } = messageAppearance[sender];
+  const agentName = typeof message.agent_name === "string" ? message.agent_name : "";
+  const name = agentName.toLowerCase() === label.toLowerCase() ? "" : agentName;
+  return (
+    <article className={`w-fit max-w-[92%] rounded-lg border px-3.5 py-2.5 sm:max-w-[80%] ${styles}`}>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
+        <p className="font-medium text-[var(--text-secondary)]">
+          {label}{name && ` · ${name}`}
+        </p>
+        {message.timestamp && (
+          <time dateTime={message.timestamp} className="tabular-nums text-[var(--text-quiet)]">
+            {new Date(message.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          </time>
+        )}
+        {message.escalated && <span className="ui-status ui-status-warning">Escalated</span>}
+      </div>
+      <p className="mt-1 text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{message.content}</p>
+    </article>
+  );
+}
+
 export default function LiveConversation({
   sessionId, draft, updateDraft, onEscalation, onBack, headingRef,
 }) {
@@ -76,24 +110,25 @@ export default function LiveConversation({
 
   return (
     <section aria-labelledby="conversation-heading" className="flex min-h-[calc(100dvh-var(--workspace-mobile-header,0px))] min-w-0 flex-1 flex-col bg-[var(--bg-primary)] lg:min-h-0">
-      <header className="border-b border-[var(--border)] bg-[var(--bg-secondary)] px-4 py-3 sm:px-6">
-        <button type="button" onClick={onBack} className="mb-2 min-h-10 text-sm font-medium underline lg:hidden">
-          Back to sessions
-        </button>
+      <header className="shrink-0 border-b border-[var(--border)] bg-[var(--bg-secondary)] px-4 py-3.5 sm:px-6">
+        <div className="mb-2 lg:hidden">
+          <button type="button" onClick={onBack} className="ui-button ui-button-ghost min-h-10 px-2.5 text-sm">
+            Back to sessions
+          </button>
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 ref={headingRef} tabIndex={-1} id="conversation-heading" className="text-base font-semibold">
-              Conversation <span className="font-mono text-sm text-[var(--text-muted)]">{sessionId.slice(0, 8)}</span>
+              Conversation <span className="font-mono text-sm font-normal text-[var(--text-quiet)]">{sessionId.slice(0, 8)}</span>
             </h2>
-            <p role="status" className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-[var(--text-muted)]">
-              <span>{connectionLabels[connection]}</span>
+            <p role="status" className="mt-2 flex flex-wrap items-center gap-2">
+              <span className={`ui-status ${connection === "live" ? "ui-status-success" : "ui-status-warning"}`}>
+                {connectionLabels[connection]}
+              </span>
               {ready && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className={humanMode ? "text-emerald-300" : "text-[var(--text-primary)]"}>
-                    {humanMode ? "Support team is replying" : "AI assistant is replying"}
-                  </span>
-                </>
+                <span className={`ui-status ${humanMode ? "ui-status-success" : "ui-status-info"}`}>
+                  {humanMode ? "Support team is replying" : "AI assistant is replying"}
+                </span>
               )}
             </p>
           </div>
@@ -101,18 +136,18 @@ export default function LiveConversation({
             type="button"
             onClick={changeMode}
             disabled={!canChangeMode}
-            className="min-h-10 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 text-sm font-medium hover:border-[var(--accent)] disabled:opacity-60"
+            className="ui-button ui-button-secondary min-h-10 px-3 text-sm"
           >
             {humanMode ? "Return to AI" : "Take over chat"}
           </button>
         </div>
         {pending && <p role="status" className="mt-2 text-sm text-[var(--text-secondary)]">{pending}</p>}
-        {error && <p role="alert" className="mt-2 text-sm text-amber-300">{error}</p>}
+        {error && <p role="alert" className="mt-2 text-sm text-[var(--status-warning-ink)]">{error}</p>}
       </header>
 
-      <details onToggle={(event) => setShowEvidence(event.currentTarget.open)} className="max-h-[40dvh] shrink-0 overflow-y-auto border-b border-[var(--border)] px-4 py-2 sm:px-6">
-        <summary className="min-h-8 cursor-pointer py-1 text-sm font-medium">Ticket evidence</summary>
-        {showEvidence && <SessionClaimEvidence sessionId={sessionId} />}
+      <details onToggle={(event) => setShowEvidence(event.currentTarget.open)} className="max-h-[40dvh] shrink-0 overflow-y-auto border-b border-[var(--border)] bg-[var(--bg-secondary)] px-4 sm:px-6">
+        <summary className="min-h-10 cursor-pointer py-2.5 text-sm font-medium text-[var(--text-secondary)]">Ticket evidence</summary>
+        {showEvidence && <div className="pb-4"><SessionClaimEvidence sessionId={sessionId} /></div>}
       </details>
 
       <div
@@ -126,27 +161,11 @@ export default function LiveConversation({
         }}
         className="h-[min(46dvh,24rem)] min-h-40 flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-6 lg:h-auto"
       >
-        {ready && !messages.length && <p className="text-sm text-[var(--text-muted)]">No messages in this conversation yet.</p>}
-        {messages.map((message, index) => (
-          <article
-            key={message.message_id || index}
-            className={`w-fit max-w-[90%] rounded-xl border px-3 py-2 sm:max-w-[80%] ${message.role === "customer" ? "ml-auto border-blue-500/35 bg-blue-500/10" : "border-[var(--border)] bg-[var(--bg-card)]"}`}
-          >
-            <p className="text-xs font-semibold text-[var(--text-secondary)]">
-              {message.role === "customer" ? "Customer" : message.role === "system" ? "System" : message.agent_name || (message.human_agent ? "Support agent" : "AI assistant")}
-              {message.escalated && <span className="ml-2 text-amber-300">Escalated</span>}
-            </p>
-            <p className="mt-1 text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{message.content}</p>
-            {message.timestamp && (
-              <time dateTime={message.timestamp} className="mt-1 block text-xs text-[var(--text-muted)]">
-                {new Date(message.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-              </time>
-            )}
-          </article>
-        ))}
+        {ready && !messages.length && <p className="text-sm text-[var(--text-quiet)]">No messages in this conversation yet.</p>}
+        {messages.map((message, index) => <ConversationMessage key={message.message_id || index} message={message} />)}
       </div>
       {!atLatest && (
-        <button type="button" onClick={jumpToLatest} className="my-1 self-center rounded-lg px-3 py-2 text-sm font-medium underline">
+        <button type="button" onClick={jumpToLatest} className="ui-button ui-button-ghost my-1 min-h-9 self-center px-3 text-sm">
           Jump to latest
         </button>
       )}
@@ -160,7 +179,7 @@ export default function LiveConversation({
             aria-controls="saved-replies"
             disabled={Boolean(pending) || Boolean(draft.messageId)}
             onClick={() => setShowReplies((visible) => !visible)}
-            className="min-h-9 rounded-md px-2 text-sm text-[var(--text-secondary)] underline hover:text-[var(--text-primary)] disabled:opacity-60"
+            className="ui-button ui-button-ghost min-h-9 px-2.5 text-sm"
           >
             Saved replies
           </button>
@@ -176,7 +195,7 @@ export default function LiveConversation({
                 setShowReplies(false);
                 composer.current?.focus();
               }}
-              className="min-h-9 rounded-md border border-[var(--border)] bg-[var(--bg-input)] px-3 text-sm hover:border-[var(--accent)] disabled:opacity-60"
+              className="ui-button ui-button-secondary min-h-8 px-2.5 text-xs"
             >
               {reply.label}
             </button>
@@ -190,27 +209,27 @@ export default function LiveConversation({
             value={draft.text}
             onChange={(event) => setText(event.target.value)}
             readOnly={Boolean(draft.messageId)}
-            className="min-h-11 min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 text-base"
+            className="ui-input min-w-0 flex-1"
           />
           <button
             type="submit"
             disabled={!draft.text.trim() || !canChangeMode || !humanMode}
-            className="btn-glow min-h-11 shrink-0 rounded-lg px-4 text-sm font-medium disabled:opacity-60"
+            className="ui-button ui-button-primary min-h-10 shrink-0 px-4 text-sm"
           >
             {draft.messageId && !pending ? "Retry" : "Send"}
           </button>
         </div>
         {draft.messageId && !pending ? (
           <div className="flex flex-wrap items-center gap-x-2 text-xs">
-            <p role="status" className="text-amber-300">
+            <p role="status" className="text-[var(--status-warning-ink)]">
               {ready ? "Delivery was not confirmed. Retry sends the same reply without duplicating it." : "Checking whether your reply was delivered…"}
             </p>
             {ready && (
-              <button type="button" onClick={() => setText("")} className="min-h-9 underline">Clear draft</button>
+              <button type="button" onClick={() => setText("")} className="ui-button ui-button-ghost min-h-9 px-2.5">Clear draft</button>
             )}
           </div>
         ) : ready && !humanMode && (
-          <p className="text-xs text-[var(--text-muted)]">Take over the chat to send a reply.</p>
+          <p className="text-xs text-[var(--text-quiet)]">Take over the chat to send a reply.</p>
         )}
       </form>
     </section>

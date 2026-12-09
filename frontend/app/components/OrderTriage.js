@@ -3,7 +3,7 @@
 import { useState } from "react";
 import ClaimPhotoUpload from "./ClaimPhotoUpload";
 
-const chipClass = "rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 py-2 text-sm hover:border-indigo-500 disabled:opacity-50";
+const chipClass = "ui-button ui-button-secondary min-h-10 px-3 py-2 text-left text-sm";
 const nextStepLabels = {
   evidence_required: "Evidence required",
   specialist_review: "Specialist review",
@@ -48,7 +48,7 @@ function AffectedLines({ lines, send, disabled }) {
               <input
                 type="number"
                 aria-label={`Quantity for ${line.name}, line ${line.line_number}`}
-                className={`${chipClass} w-24`}
+                className="ui-input w-24!"
                 min="1"
                 max={line.quantity}
                 step="1"
@@ -156,8 +156,8 @@ export default function OrderTriage({ reply, customerToken, send, disabled, clos
   if (!state && !orders && !message) return null;
 
   return (
-    <section aria-label="Order help" className="space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--bg-card)] p-4 text-[var(--text-primary)]">
-      {message && <p role={status === "ok" ? "status" : "alert"} className="text-sm">{message}</p>}
+    <section aria-label="Order help" className="ui-panel space-y-4 p-4 text-sm leading-[1.55] sm:p-5">
+      {message && <p role={status === "ok" ? "status" : "alert"} className={`rounded-lg border p-3 text-sm ${status === "ok" ? "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]" : "border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)]"}`}>{message}</p>}
       {orders ? (
         <>
           <h4 className="font-semibold">Choose an order</h4>
@@ -167,12 +167,14 @@ export default function OrderTriage({ reply, customerToken, send, disabled, clos
               <Chip key={order.id} disabled={disabled} onClick={() => send({
                 kind: "select_order", order_id: order.id, order_status: order.status,
               })}>
-                <span className="block font-medium">Order #{order.id} · {order.status}</span>
-                {order.items.length > 0 && <span className="block">{order.items.join(", ")}</span>}
+                <span className="grid gap-0.5">
+                  <span className="font-medium">Order #{order.id} · {order.status}</span>
+                  {order.items.length > 0 && <span className="text-xs text-[var(--text-quiet)]">{order.items.join(", ")}</span>}
+                </span>
               </Chip>
             ))}
             {state && (
-              <button type="button" className="px-2 text-sm underline" onClick={closeOrders}>
+              <button type="button" className="ui-link px-2 text-sm" onClick={closeOrders}>
                 Back to current claim
               </button>
             )}
@@ -228,7 +230,7 @@ export default function OrderTriage({ reply, customerToken, send, disabled, clos
                 kind: "assess_claim", claim_id: state.claim_id,
               })}>Check next step</Chip>
               {activeAssessment && (
-                <div role="status" className="space-y-1 text-sm">
+                <div role="status" className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-sm">
                   <h5 className="font-semibold">{nextStepLabels[activeAssessment.next_step]}</h5>
                   {missingProducts ? (
                     <p>

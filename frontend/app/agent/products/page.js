@@ -16,21 +16,21 @@ function ProductCard({ product }) {
   const price = product.price == null ? null : Number(product.price);
 
   return (
-    <article className="glass-card flex min-w-0 flex-col gap-4 p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
-        <span className="capitalize text-[var(--text-secondary)]">{product.category?.replaceAll("_", " ")}</span>
-        <span className={inStock === true ? "text-emerald-400" : "text-[var(--text-muted)]"}>
+    <article className="ui-panel flex min-w-0 flex-col">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 sm:px-5 sm:pt-5">
+        <span className="capitalize text-xs font-medium text-[var(--text-quiet)]">{product.category?.replaceAll("_", " ")}</span>
+        <span className={inStock === true ? "ui-status ui-status-success" : "ui-status"}>
           {inStock === true ? (Number.isFinite(stock) ? `${stock} in stock` : "In stock") :
             inStock === false ? "Out of stock" : "Stock unavailable"}
         </span>
       </div>
-      <div className="flex-1">
+      <div className="flex-1 px-4 py-3 sm:px-5">
         <h2 className="break-words font-semibold">{product.name}</h2>
-        {product.description && <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">{product.description}</p>}
+        {product.description && <p className="mt-1.5 text-sm leading-relaxed text-[var(--text-secondary)]">{product.description}</p>}
       </div>
-      <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-[var(--border)] pt-4">
-        <span className="text-xl font-semibold tabular-nums">{Number.isFinite(price) ? catalogPrice.format(price) : "Price unavailable"}</span>
-        <span className="text-xs text-[var(--text-muted)]">{product.sku || `ID ${product.id}`}</span>
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-[var(--border-subtle)] px-4 py-3 sm:px-5">
+        <span className="text-xl font-semibold tracking-tight tabular-nums">{Number.isFinite(price) ? catalogPrice.format(price) : "Price unavailable"}</span>
+        <span className="break-all text-xs text-[var(--text-quiet)]">{product.sku || `ID ${product.id}`}</span>
       </div>
     </article>
   );
@@ -83,7 +83,7 @@ export default function ProductsPage() {
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Product catalog</h1>
-          <p className="mt-1 text-sm text-[var(--text-muted)]">Check pricing and stock while helping customers.</p>
+          <p className="mt-1 text-sm text-[var(--text-quiet)]">Check pricing and stock while helping customers.</p>
         </div>
         <form role="search" aria-label="Product catalog" onSubmit={(event) => { event.preventDefault(); void searchProducts(search.trim()); }}
           className="w-full space-y-1.5 sm:w-auto">
@@ -91,17 +91,17 @@ export default function ProductsPage() {
           <div className="flex flex-wrap gap-2">
             <input id="product-search" ref={searchInput} type="search" value={search}
               onChange={(event) => setSearch(event.target.value)} placeholder="Search products..."
-              className="min-h-10 min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 text-base sm:w-56 sm:text-sm" />
-            <button type="submit" className="btn-glow min-h-10 px-4 text-sm">Search</button>
-            {search && <button type="button" onClick={clearSearch} className="btn-secondary min-h-10 px-3 text-sm">Clear</button>}
+              className="ui-input min-w-0 flex-1 sm:w-56" />
+            <button type="submit" className="ui-button ui-button-primary min-h-9 px-3 text-sm">Search</button>
+            {search && <button type="button" onClick={clearSearch} className="ui-button ui-button-ghost min-h-9 px-3 text-sm">Clear</button>}
           </div>
         </form>
       </header>
 
       {result.status === "idle" && (
-        <section className="glass-card p-6">
+        <section className="ui-panel px-4 py-8 sm:px-5">
           <h2 className="font-semibold">Find a product</h2>
-          <p className="mt-1 text-sm text-[var(--text-muted)]">Enter all or part of a product name to see its price and availability.</p>
+          <p className="mt-1 text-sm text-[var(--text-quiet)]">Enter all or part of a product name to see its price and availability.</p>
         </section>
       )}
       {result.status === "loading" && (
@@ -113,15 +113,15 @@ export default function ProductsPage() {
         </>
       )}
       {result.status === "error" && (
-        <div className="glass-card space-y-3 p-6">
-          <p role="alert" className="text-sm text-red-300">Could not search the catalog. Please try again.</p>
-          <button type="button" className="btn-secondary px-4 py-2 text-sm" onClick={() => searchProducts(result.query)}>Retry search</button>
+        <div className="ui-panel space-y-3 p-4 sm:p-5">
+          <p role="alert" className="rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3 py-2 text-sm text-[var(--status-danger-ink)]">Could not search the catalog. Please try again.</p>
+          <button type="button" className="ui-button ui-button-secondary min-h-9 px-3 text-sm" onClick={() => searchProducts(result.query)}>Retry search</button>
         </div>
       )}
       {result.status === "ready" && (
         result.products.length ? (
           <>
-            <p role="status" className="text-sm text-[var(--text-muted)]">
+            <p role="status" className="text-sm text-[var(--text-quiet)]">
               {result.products.length} {result.products.length === 1 ? "result" : "results"} for “{result.query}”
             </p>
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -129,7 +129,7 @@ export default function ProductsPage() {
             </div>
           </>
         ) : (
-          <p role="status" className="glass-card break-words p-6 text-sm text-[var(--text-muted)]">
+          <p role="status" className="ui-panel break-words px-4 py-8 text-sm text-[var(--text-quiet)] sm:px-5">
             No products match “{result.query}”. Try a shorter name.
           </p>
         )
