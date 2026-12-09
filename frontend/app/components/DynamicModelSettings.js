@@ -1,124 +1,116 @@
 "use client";
-import { useState, useEffect } from "react";
-import { API_BASE } from "../lib/api";
+
+import { useEffect, useState } from "react";
 import { adminFetch } from "../lib/agent-auth";
+import { API_BASE } from "../lib/api";
+
+const endpoint = `${API_BASE}/api/v1/admin/llm-settings`;
+const providerNames = { bedrock: "AWS Bedrock", vertex: "Vertex AI" };
 
 export function DynamicModelSettings() {
-  const [settings, setSettings] = useState({
-    model: "deepseek.v3.2",
-  });
-  const [provider, setProvider] = useState("bedrock");
-  const [models, setModels] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isSaving, setIsSaving] = useState(false);
-  const [saveStatus, setSaveStatus] = useState(null);
+  const [current, setCurrent] = useState(null);
+  const [draft, setDraft] = useState("");
+  const [loadError, setLoadError] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState(null);
 
   useEffect(() => {
-    adminFetch(`${API_BASE}/api/v1/admin/llm-settings`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`Model settings request failed (${res.status})`);
-        return res.json();
-      })
-      .then((data) => {
-        if (data && data.model) {
-          setSettings({ model: data.model });
-          setProvider(data.provider);
-          setModels(data.available_models || []);
-        }
-        setIsLoading(false);
-      })
-      .catch((err) => {
-        console.error("Failed to load LLM settings", err);
-        setIsLoading(false);
-      });
-  }, []);
+    const controller = new AbortController();
 
-  const handleChange = (field, value) => {
-    setSettings((prev) => ({ ...prev, [field]: value }));
-    setSaveStatus(null);
-  };
+    async function load() {
+      try {
+        const response = await adminFetch(endpoint, { signal: controller.signal, cache: "no-store" });
+        if (!response.ok) throw new Error("Could not load model settings");
+        const data = await response.json();
+        if (typeof data.model !== "string" || !data.model.trim()) throw new Error("Missing model");
+        if (controller.signal.aborted) return;
+        setCurrent(data);
+        setDraft(data.model);
+      } catch {
+        if (!controller.signal.aborted) setLoadError(true);
+      }
+    }
 
-  const handleSave = async () => {
-    setIsSaving(true);
-    setSaveStatus(null);
+    void load();
+    return () => controller.abort();
+  }, [loadAttempt]);
+
+  const model = draft.trim();
+  const canSave = Boolean(current && model && model !== current.model && !saving);
+
+  async function save(event) {
+    event.preventDefault();
+    if (!canSave) return;
+    setSaving(true);
+    setNotice(null);
     try {
-      const res = await adminFetch(`${API_BASE}/api/v1/admin/llm-settings`, {
+      const response = await adminFetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(settings),
+        body: JSON.stringify({ model }),
       });
-      if (res.ok) {
-        setSaveStatus("success");
-        setTimeout(() => setSaveStatus(null), 3000);
-      } else {
-        setSaveStatus("error");
-      }
-    } catch (err) {
-      console.error(err);
-      setSaveStatus("error");
+      if (!response.ok) throw new Error("Save failed");
+      const { settings } = await response.json();
+      if (typeof settings?.model !== "string" || !settings.model.trim()) throw new Error("Save could not be confirmed");
+      setCurrent({ ...current, ...settings });
+      setDraft(settings.model);
+      setNotice({ message: "Model saved. It takes effect on the next turn." });
+    } catch {
+      setNotice({ error: true, message: "Could not confirm the save. Try again." });
     } finally {
-      setIsSaving(false);
+      setSaving(false);
     }
-  };
-
-  if (isLoading) {
-    return (
-      <div className="glass-card p-6 animate-pulse">
-        <div className="h-5 w-48 bg-[var(--border)] rounded mb-4"></div>
-        <div className="space-y-4">
-          <div className="h-10 w-full bg-[var(--bg-input)] rounded"></div>
-        </div>
-      </div>
-    );
   }
 
   return (
-    <div className="glass-card p-6 border-l-2 border-emerald-500">
-      <div className="flex justify-between items-center mb-6">
-        <div>
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-2">
-            {provider === "vertex" ? "Vertex AI" : "AWS Bedrock"} Model
-          </h2>
-          <p className="text-xs text-[var(--text-muted)] mt-1">
-            The selection takes effect on the next turn.
+    <section aria-labelledby="model-settings-title" className="glass-card min-w-0 space-y-4 p-4 sm:p-5">
+      <header>
+        <h2 id="model-settings-title" className="text-base font-semibold">AI Model</h2>
+        {current && <p className="mt-1 text-sm text-[var(--text-secondary)]">{providerNames[current.provider] || current.provider}</p>}
+      </header>
+      {loadError ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <p role="alert" className="text-sm text-red-300">Could not load the current model settings.</p>
+          <button type="button" className="btn-secondary min-h-10 px-3 text-sm" onClick={() => {
+            setLoadError(false);
+            setLoadAttempt((attempt) => attempt + 1);
+          }}>Retry</button>
+        </div>
+      ) : !current ? (
+        <p role="status" className="text-sm text-[var(--text-muted)]">Loading model settings…</p>
+      ) : (
+        <form onSubmit={save} className="space-y-4">
+          <p className="text-sm text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+            Active model <code className="text-[var(--text-primary)]">{current.model}</code>
           </p>
-        </div>
-        <button
-          onClick={handleSave}
-          disabled={isSaving}
-          className="bg-[var(--accent)] text-[var(--bg-primary)] px-4 py-2 rounded-lg text-sm font-semibold hover:opacity-90 transition-opacity disabled:opacity-50"
-        >
-          {isSaving ? "Saving..." : saveStatus === "success" ? "Saved!" : "Save Changes"}
-        </button>
-      </div>
-
-      <div className="space-y-5">
-        <div>
-          <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-            Primary Model Name
-          </label>
-          <div className="relative">
-            <input
-              type="text"
-              list="models-list"
-              className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded p-2.5 text-sm font-mono focus:border-[var(--accent)] focus:outline-none transition-colors"
-              value={settings.model}
-              onChange={(e) => handleChange("model", e.target.value)}
-              placeholder={models[0]}
-            />
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="min-w-0 basis-full space-y-1.5 sm:flex-1">
+              <label htmlFor="model-setting" className="block text-sm font-medium">Model ID</label>
+              <input id="model-setting" type="text" list="model-suggestions" required
+                disabled={saving} value={draft} aria-describedby="model-setting-hint" onChange={(event) => {
+                  setDraft(event.target.value);
+                  setNotice(null);
+                }}
+                className="min-h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 font-mono text-sm"
+              />
+              <datalist id="model-suggestions">
+                {(current.available_models || []).map((suggestion) => <option key={suggestion} value={suggestion} />)}
+              </datalist>
+            </div>
+            <button type="submit" disabled={!canSave}
+              className="btn-glow min-h-10 px-4 text-sm">
+              {saving ? "Saving…" : "Save changes"}
+            </button>
           </div>
-        </div>
-
-        <datalist id="models-list">
-          {models.map((model) => (
-            <option key={model} value={model} />
-          ))}
-        </datalist>
-
-        {saveStatus === "error" && (
-          <p className="text-red-400 text-xs mt-2">Failed to save settings. Check backend logs.</p>
-        )}
-      </div>
-    </div>
+          <p id="model-setting-hint" className="text-xs text-[var(--text-muted)]">The selected model takes effect on the next turn.</p>
+          {notice && (
+            <p role={notice.error ? "alert" : "status"} className={`text-sm ${notice.error ? "text-red-300" : "text-emerald-300"}`}>
+              {notice.message}
+            </p>
+          )}
+        </form>
+      )}
+    </section>
   );
 }

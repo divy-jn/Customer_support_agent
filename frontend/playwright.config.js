@@ -18,6 +18,7 @@ export default defineConfig({
   use: {
     baseURL: 'http://localhost:3003',
     trace: 'retain-on-failure',
+    launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE },
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
   },
@@ -46,8 +47,8 @@ export default defineConfig({
       timeout: 45000,
     },
     {
-      command: 'npm run dev',
-      url: 'http://localhost:3003',
+      command: 'npm run dev -- -H 127.0.0.1',
+      url: 'http://127.0.0.1:3003',
       env: {
         NEXT_PUBLIC_SUPABASE_URL: 'https://auth.example.test',
         NEXT_PUBLIC_SUPABASE_ANON_KEY: 'sb_publishable_example_test',

@@ -37,6 +37,7 @@ for (const portal of ["/", "/agent", "/admin"]) {
     await page.getByRole("button", { name: "Save password" }).click();
     await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
     expect(new URL(page.url()).pathname).toBe(portal);
+    await expect(page.getByRole("status").filter({ hasText: "Password updated." })).toBeVisible();
     expect(calls).toEqual(["/auth/v1/verify", "/auth/v1/user"]);
   });
 }

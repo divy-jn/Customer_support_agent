@@ -1,194 +1,207 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { SkeletonCard } from "../../components/LoadingSkeleton";
-import EmptyState from "../../components/EmptyState";
-import { useToast } from "../../components/Toast";
-import { API_BASE } from "../../lib/api";
 import { adminFetch } from "../../lib/agent-auth";
+import { API_BASE } from "../../lib/api";
+
+const endpoint = `${API_BASE}/api/v1/admin/knowledge-base`;
 
 export default function KnowledgeBasePage() {
-  const [docs, setDocs] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [reingesting, setReingesting] = useState(false);
-  const [selectedDoc, setSelectedDoc] = useState(null);
-  const [docContent, setDocContent] = useState("");
-  const { toast, ToastContainer } = useToast();
-
-  const fetchDocs = async () => {
-    try {
-      const res = await adminFetch(`${API_BASE}/api/v1/admin/knowledge-base`);
-      if (!res.ok) throw new Error(`Document list failed (${res.status})`);
-      const data = await res.json();
-      setDocs(data.documents || []);
-    } catch (err) {
-      console.error("Failed to fetch documents:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [directory, setDirectory] = useState({ status: "loading", documents: [] });
+  const [directoryVersion, setDirectoryVersion] = useState(0);
+  const [selection, setSelection] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [indexing, setIndexing] = useState(false);
+  const [indexMessage, setIndexMessage] = useState(null);
+  const [copyMessage, setCopyMessage] = useState(null);
+  const readerTitle = useRef(null);
+  const lastTrigger = useRef(null);
+  const activeSelection = useRef(null);
 
   useEffect(() => {
-    (async () => {
-      await fetchDocs();
-    })();
-  }, []);
-
-  const handleReingest = async () => {
-    setReingesting(true);
-    try {
-      const res = await adminFetch(`${API_BASE}/api/v1/admin/knowledge-base/reingest`, {
-        method: "POST",
-      });
-      const data = await res.json();
-      if (data.status === "success") {
-        toast("Knowledge base successfully re-ingested into Pinecone!", "success");
-        fetchDocs(); // Refresh the document list
-      } else {
-        toast("Failed to re-ingest: " + (data.detail || data.error || "Unknown error"), "error");
+    const controller = new AbortController();
+    async function loadDocuments() {
+      try {
+        const response = await adminFetch(endpoint, { signal: controller.signal, cache: "no-store" });
+        if (!response.ok) throw new Error("Could not load documents");
+        const data = await response.json();
+        if (!Array.isArray(data.documents)) throw new Error("Invalid document list");
+        if (!controller.signal.aborted) setDirectory({ status: "ready", documents: data.documents });
+      } catch {
+        if (!controller.signal.aborted) {
+          setDirectory((previous) => ({ ...previous, status: "error" }));
+        }
       }
-    } catch (err) {
-      toast("Error triggering re-ingestion.", "error");
-    } finally {
-      setReingesting(false);
     }
-  };
 
-  const loadDocContent = async (filename) => {
-    setSelectedDoc(filename);
-    setDocContent("Loading...");
-    try {
-      const res = await adminFetch(`${API_BASE}/api/v1/admin/knowledge-base/${filename}`);
-      if (!res.ok) throw new Error(`Document request failed (${res.status})`);
-      const data = await res.json();
-      setDocContent(data.content);
-    } catch (err) {
-      setDocContent("Failed to load document content.");
+    void loadDocuments();
+    return () => controller.abort();
+  }, [directoryVersion]);
+
+  useEffect(() => {
+    if (!selection) return;
+    const controller = new AbortController();
+    async function loadDocument() {
+      try {
+        const response = await adminFetch(`${endpoint}/${encodeURIComponent(selection.filename)}`, {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (!response.ok) throw new Error("Could not load document");
+        const data = await response.json();
+        if (typeof data.content !== "string") throw new Error("Invalid document");
+        if (!controller.signal.aborted) setPreview({ selection, status: "ready", content: data.content });
+      } catch {
+        if (!controller.signal.aborted) setPreview({ selection, status: "error" });
+      }
     }
-  };
 
-  // Total KB size
-  const totalSize = docs.reduce((acc, d) => acc + (d.size_bytes || 0), 0);
+    void loadDocument();
+    return () => controller.abort();
+  }, [selection]);
 
-  if (loading) {
-    return (
-      <div className="p-8 max-w-6xl mx-auto page-enter">
-        <SkeletonCard />
-      </div>
-    );
+  useEffect(() => {
+    if (selection && !window.matchMedia("(min-width: 1024px)").matches) {
+      readerTitle.current?.focus();
+    } else if (!selection) {
+      lastTrigger.current?.focus();
+    }
+  }, [selection]);
+
+  function reloadDocuments() {
+    setDirectory((previous) => ({ ...previous, status: "loading" }));
+    setDirectoryVersion((version) => version + 1);
   }
 
+  function selectDocument(filename, trigger) {
+    if (trigger) lastTrigger.current = trigger;
+    const next = filename ? { filename } : null;
+    activeSelection.current = next;
+    setSelection(next);
+    setCopyMessage(null);
+  }
+
+  async function reindex() {
+    setIndexing(true);
+    setIndexMessage(null);
+    try {
+      const response = await adminFetch(`${endpoint}/reingest`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok || data.status !== "success") throw new Error("Re-index failed");
+      setIndexMessage({ text: "Knowledge base re-indexed." });
+      reloadDocuments();
+    } catch {
+      setIndexMessage({ error: true, text: "Could not confirm re-indexing. Check Activity Logs before retrying." });
+    } finally {
+      setIndexing(false);
+    }
+  }
+
+  async function copyDocument() {
+    if (preview?.status !== "ready" || preview.selection !== selection) return;
+    setCopyMessage(null);
+    try {
+      await navigator.clipboard.writeText(preview.content);
+      if (activeSelection.current === selection) setCopyMessage({ text: "Document copied." });
+    } catch {
+      if (activeSelection.current === selection) {
+        setCopyMessage({ error: true, text: "Could not copy. Select the text to copy it manually." });
+      }
+    }
+  }
+
+  const currentPreview = selection && preview?.selection === selection ? preview : null;
+
   return (
-    <div className="p-8 max-w-6xl mx-auto flex flex-col h-screen page-enter">
-      <ToastContainer />
-
-      <div className="mb-6 flex justify-between items-end shrink-0">
+    <div className="mx-auto max-w-6xl space-y-5 px-4 py-5 sm:px-6 lg:px-8">
+      <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Knowledge Base Manager</h1>
-          <p className="text-[var(--text-muted)] mt-1">
-            {docs.length} documents · {(totalSize / 1024).toFixed(1)} KB total
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight">Knowledge Base</h1>
+          <p className="mt-1 text-sm text-[var(--text-secondary)]">Review the documents available to the support assistant.</p>
         </div>
-        <button
-          onClick={handleReingest}
-          disabled={reingesting}
-          className="btn-glow px-6 py-2.5 flex items-center gap-2 disabled:opacity-50"
-          style={{ background: "linear-gradient(135deg, #ef4444, #f97316)" }}
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            className={`w-5 h-5 ${reingesting ? "animate-spin" : ""}`}
-            fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
-          {reingesting ? "Re-ingesting…" : "Re-ingest into Pinecone"}
+        <button type="button" disabled={indexing || directory.status !== "ready" || !directory.documents.length}
+          onClick={reindex} className="btn-secondary min-h-10 px-3 text-sm">
+          {indexing ? "Re-indexing…" : "Re-index knowledge base"}
         </button>
-      </div>
+      </header>
+      {indexing && <p role="status" className="text-sm text-[var(--text-secondary)]">Updating the search index…</p>}
+      {indexMessage && <p role={indexMessage.error ? "alert" : "status"} className={`text-sm ${indexMessage.error ? "text-red-300" : "text-emerald-300"}`}>{indexMessage.text}</p>}
 
-      <div className="flex-1 flex gap-6 overflow-hidden pb-8">
-        {/* Document List */}
-        <div className="w-1/3 glass-card overflow-y-auto">
-          <div className="p-4 border-b border-[var(--border)] bg-[#0f0f15] sticky top-0 z-10">
-            <h3 className="font-semibold text-sm">Documents ({docs.length})</h3>
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(12rem,1fr)_minmax(0,2.2fr)]">
+        <section aria-labelledby="knowledge-documents" className={`glass-card min-w-0 overflow-hidden ${selection ? "hidden lg:block" : ""}`}>
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
+            <h2 id="knowledge-documents" className="text-base font-semibold">Documents</h2>
+            {directory.status === "ready" && (
+              <span className="text-sm tabular-nums text-[var(--text-muted)]">{directory.documents.length}</span>
+            )}
           </div>
-          {docs.length === 0 ? (
-            <EmptyState
-              icon="📄"
-              title="No documents"
-              description="Add .md files to the knowledge_base directory."
-            />
-          ) : (
-            <div className="divide-y divide-[var(--border)]">
-              {docs.map((doc, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => loadDocContent(doc.filename)}
-                  className={`w-full text-left p-4 hover:bg-[var(--bg-input)] transition-colors ${
-                    selectedDoc === doc.filename
-                      ? "bg-[var(--bg-input)] border-l-2 border-red-500"
-                      : ""
-                  }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="text-base">📝</span>
-                    <p className="font-medium text-sm text-[var(--text-primary)] truncate">
-                      {doc.filename}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 mt-1.5 text-xs text-[var(--text-muted)] ml-7">
-                    <span>{(doc.size_bytes / 1024).toFixed(1)} KB</span>
-                    <span>&bull;</span>
-                    <span>{new Date(doc.modified_at).toLocaleDateString()}</span>
-                  </div>
-                </button>
-              ))}
+          {directory.status === "loading" && <p role="status" className="p-4 text-sm text-[var(--text-muted)]">Loading documents…</p>}
+          {directory.status === "error" && (
+            <div className="space-y-2 p-4 text-sm">
+              <p role="alert" className="text-red-300">Could not load the document list.</p>
+              <button type="button" onClick={reloadDocuments} className="btn-secondary min-h-10 px-3">Retry</button>
             </div>
           )}
-        </div>
-
-        {/* Document Preview */}
-        <div className="flex-1 glass-card flex flex-col overflow-hidden">
-          {selectedDoc ? (
-            <>
-              <div className="p-4 border-b border-[var(--border)] bg-[#0f0f15] flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm">📝</span>
-                  <h3 className="font-mono text-sm text-[var(--accent)]">{selectedDoc}</h3>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => {
-                      navigator.clipboard.writeText(docContent);
-                      toast("Content copied to clipboard!", "success");
-                    }}
-                    className="btn-secondary px-3 py-1 text-[10px]"
-                  >
-                    Copy
+          {directory.status === "ready" && !directory.documents.length && (
+            <p className="px-4 py-5 text-sm text-[var(--text-muted)]">No documents are available.</p>
+          )}
+          {!!directory.documents.length && (
+            <ul className="divide-y divide-[var(--border)]">
+              {directory.documents.map((document) => (
+                <li key={document.filename}>
+                  <button type="button" aria-pressed={selection?.filename === document.filename}
+                    onClick={(event) => selectDocument(document.filename, event.currentTarget)}
+                    className="w-full space-y-1 px-4 py-3 text-left hover:bg-[var(--bg-input)] focus-visible:-outline-offset-2 aria-pressed:bg-[var(--bg-input)]">
+                    <span className="block text-sm font-medium [overflow-wrap:anywhere]">{document.filename}</span>
+                    <span className="block text-xs text-[var(--text-muted)]">
+                      {(document.size_bytes / 1024).toFixed(1)} KB · {new Date(document.modified_at).toLocaleDateString()}
+                    </span>
                   </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section aria-labelledby="knowledge-reader" className={`glass-card min-w-0 ${selection ? "" : "hidden lg:block"}`}>
+          {selection ? (
+            <>
+              <div className="space-y-3 border-b border-[var(--border)] px-4 py-3 sm:px-5">
+                <button type="button" onClick={() => selectDocument(null)}
+                  className="btn-secondary min-h-10 px-3 text-sm lg:hidden">Back to documents</button>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 id="knowledge-reader" ref={readerTitle} tabIndex={-1} className="min-w-0 font-semibold [overflow-wrap:anywhere]">
+                    {selection.filename}
+                  </h2>
+                  {currentPreview?.status === "ready" && (
+                    <button type="button" onClick={copyDocument} className="btn-secondary min-h-10 px-3 text-sm">Copy document</button>
+                  )}
                 </div>
+                {copyMessage && <p role={copyMessage.error ? "alert" : "status"} className="text-sm text-[var(--text-secondary)]">{copyMessage.text}</p>}
               </div>
-              <div className="flex-1 p-6 overflow-y-auto text-sm text-[var(--text-secondary)] leading-relaxed">
-                {docContent === "Loading..." ? (
-                  <div className="flex items-center justify-center h-full">
-                    <div className="w-6 h-6 border-2 border-[var(--accent)] border-t-transparent rounded-full animate-spin" />
+              <div className="p-4 text-sm leading-relaxed text-[var(--text-secondary)] [overflow-wrap:anywhere] sm:p-5">
+                {!currentPreview && <p role="status">Loading document…</p>}
+                {currentPreview?.status === "error" && (
+                  <div className="space-y-2">
+                    <p role="alert" className="text-red-300">Could not load this document.</p>
+                    <button type="button" onClick={() => selectDocument(selection.filename)} className="btn-secondary min-h-10 px-3">Retry document</button>
                   </div>
-                ) : (
-                  <ReactMarkdown skipHtml>{docContent ?? ""}</ReactMarkdown>
+                )}
+                {currentPreview?.status === "ready" && (
+                  <article className="markdown-body space-y-3 [&_a]:underline [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto">
+                    <ReactMarkdown skipHtml>{currentPreview.content}</ReactMarkdown>
+                  </article>
                 )}
               </div>
             </>
           ) : (
-            <div className="flex-1 flex items-center justify-center">
-              <EmptyState
-                icon="📖"
-                title="Select a document"
-                description="Click on a document to preview its contents with markdown rendering."
-              />
+            <div className="space-y-1 p-5">
+              <h2 id="knowledge-reader" className="text-base font-semibold">Document preview</h2>
+              <p className="text-sm text-[var(--text-muted)]">Select a document to read it.</p>
             </div>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );

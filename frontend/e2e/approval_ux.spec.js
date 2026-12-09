@@ -122,8 +122,8 @@ test.describe('Customer Approval UX, WebSocket Reconnection & Multi-Domain Chat'
     // Verify authoritative success card appears
     const successCard = page.locator('[data-testid="approval-card"][data-approval-status="succeeded"]');
     await expect(successCard).toBeVisible({ timeout: 12000 });
-    await expect(successCard).toContainText('Authoritative Success: Refund Request Succeeded');
-    await expect(successCard).toContainText('Order #4004 has been successfully updated');
+    await expect(successCard).toContainText('Refund Request confirmed');
+    await expect(successCard).toContainText('We updated order #4004.');
     await expect(successCard).toContainText('Receipt ID:');
 
     // Verify simulated mutation adapter was called exactly once
@@ -235,9 +235,9 @@ test.describe('Customer Approval UX, WebSocket Reconnection & Multi-Domain Chat'
     const uncertainCard = page.locator('[data-testid="approval-card"][data-approval-status="uncertain"]');
     await expect(uncertainCard).toBeVisible({ timeout: 12000 });
     await expect(uncertainCard).toContainText('Outcome Uncertain — Verification Active');
-    await expect(uncertainCard).toContainText('Idempotent background reconciliation is active');
+    await expect(uncertainCard).toContainText('We’re checking whether your request went through.');
     // Ensure timeout is NOT rendered as success
-    await expect(uncertainCard).not.toContainText('Authoritative Success');
+    await expect(uncertainCard).not.toContainText('Refund Request confirmed');
 
     // 5C: Security Check: Zero raw secrets or stack traces leaked
     const pageContent = await page.content();

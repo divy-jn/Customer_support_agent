@@ -1,312 +1,259 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { SkeletonTable } from "../../components/LoadingSkeleton";
-import EmptyState from "../../components/EmptyState";
 import { API_BASE } from "../../lib/api";
 import { agentFetch } from "../../lib/agent-auth";
 
-export default function CustomersPage() {
-  const [customers, setCustomers] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedCustomer, setSelectedCustomer] = useState(null);
-  const [customerHistory, setCustomerHistory] = useState(null);
-  const [loadingHistory, setLoadingHistory] = useState(false);
-  const [directoryError, setDirectoryError] = useState("");
-  const [historyError, setHistoryError] = useState("");
-  const directoryRequest = useRef(0);
-  const historyRequest = useRef(0);
-  const debounceRef = useRef(null);
+const dateFormat = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium" });
 
-  const fetchCustomers = useCallback(async (query = "") => {
-    const request = ++directoryRequest.current;
-    setLoading(true);
-    setDirectoryError("");
+function displayDate(value) {
+  const date = new Date(value);
+  return value && Number.isFinite(date.valueOf()) ? dateFormat.format(date) : "—";
+}
+
+function OrderSummary({ order }) {
+  const lineItems = order.order_items?.map((item) => item.products?.name).filter(Boolean);
+  return (
+    <li className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 border-b border-[var(--border)] py-3 last:border-b-0">
+      <div>
+        <p className="font-medium">Order #{order.id}</p>
+        <p className="mt-1 break-words text-xs text-[var(--text-muted)]">
+          {lineItems?.length ? lineItems.join(", ") : order.products?.name}
+        </p>
+      </div>
+      <div className="text-right">
+        <span className="capitalize text-[var(--text-secondary)]">{order.status?.replaceAll("_", " ")}</span>
+        <p className="mt-1 text-xs text-[var(--text-muted)]">{displayDate(order.order_date)}</p>
+      </div>
+    </li>
+  );
+}
+
+function CustomerHistory({ history }) {
+  const tickets = history.recent_tickets ?? [];
+  const orders = history.recent_orders ?? [];
+  const ratings = tickets.map((ticket) => ticket.satisfaction_rating).filter((rating) => Number.isFinite(rating));
+  const averageRating = ratings.length ? (ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length).toFixed(1) : null;
+  return (
+    <>
+      <dl className="grid grid-cols-3 gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] p-3">
+        <div><dt className="text-xs text-[var(--text-muted)]">Recent tickets</dt><dd className="mt-1 text-xl font-semibold tabular-nums">{tickets.length}</dd></div>
+        <div><dt className="text-xs text-[var(--text-muted)]">Recent orders</dt><dd className="mt-1 text-xl font-semibold tabular-nums">{orders.length}</dd></div>
+        <div><dt className="text-xs text-[var(--text-muted)]">Recent rating</dt><dd className="mt-1 text-xl font-semibold tabular-nums">{averageRating ? `${averageRating}/5` : "—"}</dd></div>
+      </dl>
+      <section aria-labelledby="customer-tickets">
+        <h3 id="customer-tickets" className="font-semibold">Recent tickets</h3>
+        {tickets.length ? (
+          <ul className="mt-1 text-sm">
+            {tickets.map((ticket) => (
+              <li key={ticket.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 border-b border-[var(--border)] py-3 last:border-b-0">
+                <div>
+                  <p className="break-words font-medium">#{ticket.id} · {ticket.subject}</p>
+                  <p className="mt-1 text-xs capitalize text-[var(--text-muted)]">{ticket.type?.replaceAll("_", " ")}</p>
+                </div>
+                <div className="text-right">
+                  <span className={`badge badge-${ticket.status === "pending_customer" ? "pending" : ticket.status} capitalize`}>{ticket.status?.replaceAll("_", " ")}</span>
+                  <p className="mt-1 text-xs text-[var(--text-muted)]">{displayDate(ticket.created_at)}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="mt-2 text-sm text-[var(--text-muted)]">No recent support tickets.</p>}
+      </section>
+      <section aria-labelledby="customer-orders">
+        <h3 id="customer-orders" className="font-semibold">Recent orders</h3>
+        {orders.length ? (
+          <ul className="mt-1 text-sm">{orders.map((order) => <OrderSummary key={order.id} order={order} />)}</ul>
+        ) : <p className="mt-2 text-sm text-[var(--text-muted)]">No recent orders.</p>}
+      </section>
+    </>
+  );
+}
+
+export default function CustomersPage() {
+  const [search, setSearch] = useState("");
+  const [directory, setDirectory] = useState({ status: "loading", query: "" });
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [history, setHistory] = useState({ status: "idle" });
+  const directoryRequest = useRef(null);
+  const historyRequest = useRef(null);
+  const debounce = useRef(null);
+  const directoryHeading = useRef(null);
+  const detailHeading = useRef(null);
+  const focusDirectory = useRef(false);
+  const activeRow = useRef(null);
+
+  const loadDirectory = useCallback(async (value) => {
+    const query = value.trim();
+    directoryRequest.current?.abort();
+    const request = new AbortController();
+    directoryRequest.current = request;
     try {
       const url = query
         ? `${API_BASE}/api/v1/customers/search?q=${encodeURIComponent(query)}`
         : `${API_BASE}/api/v1/customers`;
-      const res = await agentFetch(url);
-      if (!res.ok) throw new Error(`Could not load customers (${res.status}).`);
-      const data = await res.json();
+      const response = await agentFetch(url, { signal: request.signal });
+      if (!response.ok) throw new Error(`Could not load customers (${response.status}).`);
+      const data = await response.json();
       if (!Array.isArray(data)) throw new Error("The directory returned an invalid response.");
-      if (request === directoryRequest.current) setCustomers(data);
-    } catch (err) {
-      if (request === directoryRequest.current) setDirectoryError(err.message);
-    } finally {
-      if (request === directoryRequest.current) setLoading(false);
+      if (!request.signal.aborted) setDirectory({ status: "ready", query, customers: data });
+    } catch (error) {
+      if (!request.signal.aborted) setDirectory({ status: "error", query, error: error.message });
     }
   }, []);
 
   useEffect(() => {
-    (async () => {
-      await fetchCustomers();
-    })();
-    return () => clearTimeout(debounceRef.current);
-  }, [fetchCustomers]);
+    let active = true;
+    queueMicrotask(() => { if (active) void loadDirectory(""); });
+    return () => {
+      active = false;
+      directoryRequest.current?.abort();
+      historyRequest.current?.abort();
+      window.clearTimeout(debounce.current);
+    };
+  }, [loadDirectory]);
 
-  // Debounced search as user types
-  const handleSearchChange = (e) => {
-    const val = e.target.value;
-    setSearchQuery(val);
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
-      fetchCustomers(val);
-    }, 400);
-  };
-
-  const handleSearch = (e) => {
-    e.preventDefault();
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    fetchCustomers(searchQuery);
-  };
-
-  const loadCustomerDetails = async (customer) => {
-    const request = ++historyRequest.current;
-    setSelectedCustomer(customer);
-    setLoadingHistory(true);
-    setCustomerHistory(null);
-    setHistoryError("");
-    try {
-      const res = await agentFetch(`${API_BASE}/api/v1/customers/${customer.id}/history`);
-      if (!res.ok) throw new Error(`Could not load customer history (${res.status}).`);
-      const data = await res.json();
-      if (request === historyRequest.current) setCustomerHistory(data);
-    } catch (err) {
-      if (request === historyRequest.current) setHistoryError(err.message);
-    } finally {
-      if (request === historyRequest.current) setLoadingHistory(false);
+  useEffect(() => {
+    if (!selectedCustomer && focusDirectory.current) {
+      focusDirectory.current = false;
+      const target = activeRow.current?.isConnected ? activeRow.current : directoryHeading.current;
+      target?.focus();
     }
-  };
+    if (selectedCustomer && window.matchMedia("(max-width: 1023px)").matches) {
+      detailHeading.current?.focus();
+    }
+  }, [selectedCustomer]);
+
+  function changeSearch(event) {
+    const value = event.target.value;
+    setSearch(value);
+    window.clearTimeout(debounce.current);
+    directoryRequest.current?.abort();
+    debounce.current = window.setTimeout(() => searchNow(value), 400);
+  }
+
+  function searchNow(value) {
+    window.clearTimeout(debounce.current);
+    setDirectory({ status: "loading", query: value.trim() });
+    void loadDirectory(value);
+  }
+
+  async function loadHistory(customer) {
+    historyRequest.current?.abort();
+    const request = new AbortController();
+    historyRequest.current = request;
+    setHistory({ status: "loading" });
+    try {
+      const response = await agentFetch(`${API_BASE}/api/v1/customers/${customer.id}/history`, { signal: request.signal });
+      if (!response.ok) throw new Error(`Could not load customer history (${response.status}).`);
+      const data = await response.json();
+      if (!Array.isArray(data?.recent_tickets) || !Array.isArray(data?.recent_orders)) {
+        throw new Error("Customer history returned an invalid response.");
+      }
+      if (!request.signal.aborted) setHistory({ status: "ready", data });
+    } catch (error) {
+      if (!request.signal.aborted) setHistory({ status: "error", error: error.message });
+    }
+  }
+
+  function selectCustomer(customer, row) {
+    activeRow.current = row;
+    setSelectedCustomer(customer);
+    void loadHistory(customer);
+  }
+
+  function returnToDirectory() {
+    historyRequest.current?.abort();
+    focusDirectory.current = true;
+    setSelectedCustomer(null);
+  }
 
   return (
-    <div className="flex flex-col p-4 lg:h-screen lg:p-8 page-enter">
-      <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold">Customers</h1>
-          <p className="text-[var(--text-muted)] mt-1">
-            {customers.length} customer{customers.length !== 1 ? "s" : ""}
-            {searchQuery && ` matching "${searchQuery}"`}
-          </p>
-        </div>
-        <form onSubmit={handleSearch} className="flex gap-2">
-          <div className="relative min-w-0 flex-1">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={handleSearchChange}
-              placeholder="Search name or email..."
-              className="w-full bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-4 py-2 text-base focus:outline-none focus:border-[var(--accent)] pr-8 lg:w-72 lg:text-sm"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => { setSearchQuery(""); fetchCustomers(""); }}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-white text-xs"
-              >
-                ✕
-              </button>
+    <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6 lg:p-8">
+      <header className={selectedCustomer ? "hidden lg:block" : undefined}>
+        <h1 ref={directoryHeading} tabIndex={-1} className="text-2xl font-semibold tracking-tight sm:text-3xl">Customers</h1>
+        <p className="mt-1 text-sm text-[var(--text-muted)]">Find a customer and review their recent support activity.</p>
+      </header>
+
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(16rem,2fr)_minmax(0,3fr)]">
+        <section aria-label="Customer directory" className={`glass-card min-w-0 overflow-hidden ${selectedCustomer ? "hidden lg:block" : ""}`}>
+          <div className="space-y-3 border-b border-[var(--border)] p-4">
+            <form role="search" aria-label="Customer directory" onSubmit={(event) => { event.preventDefault(); searchNow(search); }} className="space-y-1.5">
+              <label htmlFor="customer-search" className="text-sm font-medium">Name or email</label>
+              <div className="flex flex-wrap gap-2">
+                <input id="customer-search" type="search" value={search} onChange={changeSearch}
+                  placeholder="Search name or email..."
+                  className="min-h-10 min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 text-base sm:text-sm" />
+                <button type="submit" className="btn-secondary px-3 text-sm">Search</button>
+                {search && <button type="button" onClick={() => { setSearch(""); searchNow(""); }} className="btn-secondary px-3 text-sm">Clear</button>}
+              </div>
+            </form>
+            {directory.status === "ready" && (
+              <p role="status" className="break-words text-xs text-[var(--text-muted)]">
+                {directory.customers.length} {directory.customers.length === 1 ? "customer" : "customers"} shown
+                {directory.query ? ` for “${directory.query}”` : ""}
+              </p>
             )}
           </div>
-          <button type="submit" className="btn-glow shrink-0 px-4 py-2 text-sm">
-            Search
-          </button>
-        </form>
-      </div>
 
-      <div className="flex flex-1 flex-col gap-4 pb-8 lg:flex-row lg:gap-6 lg:overflow-hidden">
-        {/* Customer List */}
-        <div className="glass-card flex min-w-0 flex-col overflow-hidden lg:w-1/2">
-          <div className="bg-[#0f0f15] px-4 py-3 border-b border-[var(--border)] grid grid-cols-12 text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">
-            <div className="col-span-4">Name</div>
-            <div className="col-span-5">Email</div>
-            <div className="col-span-3 text-right">Tickets</div>
-          </div>
-
-          <div className="max-h-80 flex-1 overflow-y-auto lg:max-h-none">
-            {loading ? (
-              <div className="p-4">
-                <SkeletonTable rows={6} cols={3} />
-              </div>
-            ) : directoryError ? (
-              <p role="alert" className="p-4 text-sm text-red-400">{directoryError}</p>
-            ) : customers.length === 0 ? (
-              <EmptyState
-                icon="👥"
-                title={searchQuery ? "No matches found" : "No customers yet"}
-                description={searchQuery ? `No customers matching "${searchQuery}"` : "Customers will appear here."}
-              />
-            ) : (
-              <div className="divide-y divide-[var(--border)]/50">
-                {customers.map((c) => (
-                  <button
-                    key={c.id}
-                    onClick={() => loadCustomerDetails(c)}
-                    className={`w-full text-left grid grid-cols-12 px-4 py-3 hover:bg-[var(--bg-input)] transition-colors ${
-                      selectedCustomer?.id === c.id
-                        ? "bg-[var(--bg-input)] border-l-2 border-[var(--accent)]"
-                        : ""
-                    }`}
-                  >
-                    <div className="col-span-4 flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-full bg-gradient-to-br from-[var(--gradient-start)] to-[var(--gradient-end)] flex items-center justify-center text-white font-bold text-[10px] shrink-0">
-                        {c.name?.charAt(0)}
-                      </div>
-                      <span className="font-medium text-sm truncate">{c.name}</span>
-                    </div>
-                    <div className="col-span-5 text-sm text-[var(--text-muted)] truncate pr-2 flex items-center">
-                      {c.email}
-                    </div>
-                    <div className="col-span-3 text-right text-xs flex items-center justify-end gap-2">
-                      {c.open_tickets > 0 && (
-                        <span className="bg-red-500/20 text-red-400 px-1.5 py-0.5 rounded">
-                          {c.open_tickets} open
-                        </span>
-                      )}
-                      <span className="text-[var(--text-secondary)]">{c.total_tickets || 0}</span>
-                    </div>
-                  </button>
+          {directory.status === "loading" && (
+            <div className="p-4" role="status"><span className="sr-only">Loading customers</span><SkeletonTable rows={5} cols={2} /></div>
+          )}
+          {directory.status === "error" && (
+            <div className="space-y-3 p-4">
+              <p role="alert" className="text-sm text-red-300">{directory.error}</p>
+              <button type="button" onClick={() => searchNow(directory.query)} className="btn-secondary px-3 py-2 text-sm">Retry directory</button>
+            </div>
+          )}
+          {directory.status === "ready" && (
+            directory.customers.length ? (
+              <ul className="divide-y divide-[var(--border)] lg:max-h-[65dvh] lg:overflow-y-auto">
+                {directory.customers.map((customer) => (
+                  <li key={customer.id}>
+                    <button type="button" onClick={(event) => selectCustomer(customer, event.currentTarget)}
+                      aria-controls="customer-details" aria-expanded={selectedCustomer?.id === customer.id}
+                      className={`flex w-full items-center justify-between gap-3 border-l-2 px-4 py-3 text-left hover:bg-[var(--bg-input)] ${selectedCustomer?.id === customer.id ? "border-[var(--accent)] bg-[var(--bg-input)]" : "border-transparent"}`}>
+                      <span className="min-w-0">
+                        <span className="block break-words text-sm font-medium">{customer.name}</span>
+                        <span className="mt-0.5 block break-all text-xs text-[var(--text-muted)]">{customer.email}</span>
+                      </span>
+                      {customer.open_tickets > 0 && <span className="badge badge-pending shrink-0">{customer.open_tickets} open</span>}
+                    </button>
+                  </li>
                 ))}
-              </div>
-            )}
-          </div>
-        </div>
+              </ul>
+            ) : <p className="p-4 text-sm text-[var(--text-muted)]">{directory.query ? "No customers match this search." : "No customers to show."}</p>
+          )}
+        </section>
 
-        {/* Customer Detail Profile */}
-        <div className="glass-card flex min-w-0 flex-col overflow-hidden lg:w-1/2">
+        <section id="customer-details" aria-label="Customer details" className={`glass-card min-w-0 ${selectedCustomer ? "" : "hidden lg:block"}`}>
           {selectedCustomer ? (
             <>
-              <div className="p-6 border-b border-[var(--border)] bg-[#0f0f15]">
-                <div className="flex items-center gap-4">
-                  <div className="w-16 h-16 rounded-full bg-gradient-to-br from-[var(--gradient-start)] to-[var(--gradient-end)] flex items-center justify-center text-white text-xl font-bold shadow-lg shadow-[var(--accent-glow)]">
-                    {selectedCustomer.name.charAt(0)}
-                  </div>
-                  <div>
-                    <h2 className="text-xl font-bold">{selectedCustomer.name}</h2>
-                    <p className="text-[var(--text-muted)]">{selectedCustomer.email}</p>
-                    <div className="flex items-center gap-3 mt-2 text-xs">
-                      <span className="bg-[var(--bg-input)] px-2 py-1 rounded border border-[var(--border)]">
-                        ID: {selectedCustomer.id}
-                      </span>
-                      {selectedCustomer.created_at && (
-                        <span className="bg-[var(--bg-input)] px-2 py-1 rounded border border-[var(--border)]">
-                          Since {new Date(selectedCustomer.created_at).toLocaleDateString()}
-                        </span>
-                      )}
-                      {selectedCustomer.gender && (
-                        <span className="bg-[var(--bg-input)] px-2 py-1 rounded border border-[var(--border)] capitalize">
-                          {selectedCustomer.gender}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
+              <div className="border-b border-[var(--border)] p-4 sm:p-5">
+                <button type="button" onClick={returnToDirectory} className="btn-secondary mb-3 px-3 py-2 text-sm lg:hidden">Back to customers</button>
+                <h2 ref={detailHeading} tabIndex={-1} className="break-words text-xl font-semibold">{selectedCustomer.name}</h2>
+                <p className="mt-1 break-all text-sm text-[var(--text-secondary)]">{selectedCustomer.email}</p>
+                <p className="mt-2 text-xs text-[var(--text-muted)]">Customer #{selectedCustomer.id}{selectedCustomer.created_at ? ` · Since ${displayDate(selectedCustomer.created_at)}` : ""}</p>
               </div>
-
-              <div className="flex-1 overflow-y-auto p-6 space-y-6">
-                {loadingHistory ? (
-                  <div className="flex justify-center p-8">
-                    <div className="w-6 h-6 border-2 border-[var(--accent)] border-t-transparent rounded-full animate-spin"></div>
-                  </div>
-                ) : historyError ? (
-                  <p role="alert" className="text-sm text-red-400">{historyError}</p>
-                ) : (
+              <div className="space-y-5 p-4 sm:p-5">
+                {history.status === "loading" && <p role="status" className="text-sm text-[var(--text-muted)]">Loading customer history…</p>}
+                {history.status === "error" && (
                   <>
-                    {/* Quick Stats */}
-                    {customerHistory && (
-                      <div className="grid grid-cols-3 gap-3">
-                        <div className="bg-[var(--bg-input)] p-3 rounded-lg text-center border border-[var(--border)]">
-                          <p className="text-lg font-bold text-[var(--accent)]">{customerHistory.recent_tickets?.length || 0}</p>
-                          <p className="text-[10px] text-[var(--text-muted)] uppercase">Tickets</p>
-                        </div>
-                        <div className="bg-[var(--bg-input)] p-3 rounded-lg text-center border border-[var(--border)]">
-                          <p className="text-lg font-bold text-emerald-400">{customerHistory.recent_orders?.length || 0}</p>
-                          <p className="text-[10px] text-[var(--text-muted)] uppercase">Orders</p>
-                        </div>
-                        <div className="bg-[var(--bg-input)] p-3 rounded-lg text-center border border-[var(--border)]">
-                          <p className="text-lg font-bold text-amber-400">
-                            {customerHistory.recent_tickets?.filter(t => t.satisfaction_rating)?.length > 0
-                              ? `${(customerHistory.recent_tickets.filter(t => t.satisfaction_rating).reduce((a,t) => a + t.satisfaction_rating, 0) / customerHistory.recent_tickets.filter(t => t.satisfaction_rating).length).toFixed(1)}/5`
-                              : "N/A"
-                            }
-                          </p>
-                          <p className="text-[10px] text-[var(--text-muted)] uppercase">Avg Rating</p>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Tickets */}
-                    <div>
-                      <h3 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-3">
-                        Support Tickets
-                      </h3>
-                      {customerHistory?.recent_tickets?.length > 0 ? (
-                        <div className="space-y-3">
-                          {customerHistory.recent_tickets.map((t) => (
-                            <div key={t.id} className="bg-[var(--bg-input)] border border-[var(--border)] rounded-xl p-4 hover:border-[var(--accent)]/30 transition-colors">
-                              <div className="flex justify-between items-start mb-2">
-                                <h4 className="font-medium text-sm">#{t.id} - {t.subject}</h4>
-                                <span className={`badge badge-${t.status}`}>{t.status}</span>
-                              </div>
-                              <div className="flex justify-between items-center mt-3 text-xs text-[var(--text-muted)]">
-                                <span className="uppercase">{t.type}</span>
-                                <span>{new Date(t.created_at).toLocaleDateString()}</span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <EmptyState icon="🎫" title="No tickets" description="This customer hasn't created any support tickets." />
-                      )}
-                    </div>
-
-                    {/* Orders */}
-                    <div>
-                      <h3 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-3">
-                        Recent Orders
-                      </h3>
-                      {customerHistory?.recent_orders?.length > 0 ? (
-                        <div className="space-y-3">
-                          {customerHistory.recent_orders.map((o) => (
-                            <div key={o.id} className="bg-[var(--bg-input)] border border-[var(--border)] rounded-xl p-4 flex justify-between items-center hover:border-[var(--accent)]/30 transition-colors">
-                              <div>
-                                <p className="font-medium text-sm">Order #{o.id}</p>
-                                <p className="text-xs text-[var(--text-muted)] mt-1">{o.products?.name}</p>
-                              </div>
-                              <div className="text-right">
-                                <span className={`text-xs px-2 py-1 rounded-full border ${
-                                  o.status === "delivered" ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30" :
-                                  o.status === "cancelled" ? "bg-red-500/10 text-red-400 border-red-500/30" :
-                                  "bg-blue-500/10 text-blue-400 border-blue-500/30"
-                                }`}>
-                                  {o.status}
-                                </span>
-                                <p className="text-xs text-[var(--text-muted)] mt-1">
-                                  {new Date(o.order_date).toLocaleDateString()}
-                                </p>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <EmptyState icon="📦" title="No orders" description="This customer hasn't placed any orders." />
-                      )}
-                    </div>
+                    <p role="alert" className="text-sm text-red-300">{history.error}</p>
+                    <button type="button" onClick={() => loadHistory(selectedCustomer)} className="btn-secondary px-3 py-2 text-sm">Retry history</button>
                   </>
                 )}
+                {history.status === "ready" && <CustomerHistory history={history.data} />}
               </div>
             </>
           ) : (
-            <div className="flex-1 flex items-center justify-center">
-              <EmptyState
-                icon="👤"
-                title="Select a customer"
-                description="Click on a customer to view their full profile and history."
-              />
+            <div className="p-5">
+              <h2 className="font-semibold">Select a customer</h2>
+              <p className="mt-1 text-sm text-[var(--text-muted)]">Open a customer to see recent orders and tickets.</p>
             </div>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );

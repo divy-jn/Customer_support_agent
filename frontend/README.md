@@ -52,6 +52,8 @@ Give the printed one-time code privately to the tester. They can select **Forgot
 - `npm run dev`: Start the development server
 - `npm run lint`: Run ESLint checks
 - `npm run build`: Create an optimized production build
+- `npm run test:unit`: Run frontend unit tests
+- `npm run test:e2e:mock`: Run the mocked browser suite for desktop and mobile. Install Chromium with `npx playwright install chromium` first.
 
 ## Order triage browser integration
 

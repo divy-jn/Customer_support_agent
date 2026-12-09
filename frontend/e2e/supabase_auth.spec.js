@@ -4,13 +4,13 @@ const email = "gina@example.test";
 const password = "test-only-password";
 const customer = { id: 17, name: "Gina", email, role: "customer" };
 
-function appToken() {
-  const claims = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
+function appToken(subject) {
+  const claims = Buffer.from(JSON.stringify({ sub: String(subject), exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
   return `test.${claims}.test`;
 }
 
 async function mockSignIn(page, principal, portal) {
-  const token = appToken();
+  const token = appToken(principal.id ?? principal.role);
   const authCalls = [];
   await page.route("https://auth.example.test/auth/v1/token?grant_type=password", async (route) => {
     authCalls.push(route.request().postDataJSON());
@@ -31,15 +31,21 @@ async function submitSignIn(page) {
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
 }
 
-test("customer signs in before opening chat and sees an authenticated history error", async ({ page }) => {
+test("customer signs in, retries a failed history request, and returns to chat", async ({ page, isMobile }) => {
   const { token, authCalls } = await mockSignIn(page, customer, "customer");
   const socketTokens = [];
   await page.routeWebSocket(/\/ws\/chat(?:\?|\/)/, (socket) => {
     socketTokens.push(new URL(socket.url()).searchParams.get("token"));
   });
+  let historyAttempts = 0;
   await page.route("**/api/v1/customers/17/history", async (route) => {
     expect(route.request().headers().authorization).toBe(`Bearer ${token}`);
-    await route.fulfill({ status: 403, json: { detail: "Access denied" } });
+    historyAttempts++;
+    if (historyAttempts === 1) {
+      await route.fulfill({ status: 403, json: { detail: "Access denied" } });
+    } else {
+      await route.fulfill({ json: { recent_orders: [], recent_tickets: [] } });
+    }
   });
   await page.goto("/");
   await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
@@ -50,10 +56,58 @@ test("customer signs in before opening chat and sees an authenticated history er
   await expect(page.locator("header").getByText("Online")).toBeVisible();
   expect(authCalls).toEqual([{ email, password }]);
   expect(socketTokens).toEqual([token]);
-  await page.getByRole("banner").getByRole("button", { name: "View history for Gina" }).click();
+  const historyButton = page.getByRole("button", { name: "View history for Gina" });
+  await historyButton.click();
+  const history = page.getByRole("dialog", { name: "Support history" });
+  await expect(history).toBeVisible();
+  if (isMobile) expect(await history.evaluate((element) => element.matches(":modal"))).toBe(true);
   const historyError = page.getByRole("alert").filter({ hasText: "Could not load your history (403)." });
   await expect(historyError).toBeVisible();
   await expect(historyError).toBeInViewport({ ratio: 1 });
+  await history.getByRole("button", { name: "Retry history" }).click();
+  await expect(history.getByText("No recent tickets.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(history).toBeHidden();
+  await expect(historyButton).toBeFocused();
+});
+
+test("switching customers in another tab clears the previous profile, transcript, and draft", async ({ page, context }) => {
+  const { token } = await mockSignIn(page, customer, "customer");
+  const nextToken = appToken(18);
+  const connections = [];
+  await page.routeWebSocket(/\/ws\/chat(?:\?|\/)/, (socket) => {
+    const url = new URL(socket.url());
+    connections.push(url);
+    if (url.searchParams.get("token") === token) {
+      socket.send(JSON.stringify({
+        type: "system",
+        session_id: "first-customer-session",
+        history: [{ role: "agent", content: "First customer’s support message" }],
+      }));
+    }
+  });
+
+  await page.goto("/");
+  await submitSignIn(page);
+  await expect(page.getByText("First customer’s support message")).toBeVisible();
+  const composer = page.getByRole("textbox", { name: "Your message" });
+  await composer.fill("First customer’s draft");
+
+  const otherTab = await context.newPage();
+  await otherTab.goto("/reset-password");
+  await otherTab.evaluate((replacementToken) => {
+    localStorage.setItem("intellisupport_customer_app_jwt", replacementToken);
+  }, nextToken);
+
+  await expect.poll(() => connections.at(-1)?.searchParams.get("token")).toBe(nextToken);
+  expect(connections.at(-1).pathname).toBe("/ws/chat");
+  await expect(page.getByText("First customer’s support message")).toHaveCount(0);
+  await expect(composer).toHaveValue("");
+  await expect(page.getByRole("button", { name: "View history for Gina" })).toHaveCount(0);
+
+  await otherTab.evaluate(() => localStorage.removeItem("intellisupport_customer_app_jwt"));
+  await expect(page.getByRole("heading", { name: "Sign in for support" })).toBeVisible();
+  await expect(composer).toHaveCount(0);
 });
 
 test("staff authenticates directory, search and history and sees the admin role boundary", async ({ page }) => {

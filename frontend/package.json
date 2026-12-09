@@ -7,7 +7,9 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:unit": "node --test tests/*.test.mjs",
+    "test:e2e:mock": "playwright test --config playwright.mock.config.js"
   },
   "dependencies": {
     "next": "16.4.6",

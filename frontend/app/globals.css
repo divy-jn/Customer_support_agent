@@ -1,24 +1,28 @@
 @import "tailwindcss";
 
 :root {
-  --bg-primary: #0a0a0f;
-  --bg-secondary: #111118;
-  --bg-card: #16161f;
-  --bg-input: #1c1c28;
-  --border: #2a2a3a;
-  --border-glow: #6366f1;
-  --text-primary: #f0f0f5;
-  --text-secondary: #9090a8;
-  --text-muted: #606078;
-  --accent: #6366f1;
-  --accent-hover: #818cf8;
-  --accent-glow: rgba(99, 102, 241, 0.3);
+  color-scheme: dark;
+  --workspace-mobile-header: 3.5rem;
+  --bg-primary: #0d1018;
+  --bg-secondary: #131824;
+  --bg-card: #181f2c;
+  --bg-input: #202939;
+  --border: #344055;
+  --border-glow: #7886f2;
+  --text-primary: #f1f4fa;
+  --text-secondary: #b7c1d1;
+  --text-muted: #9ba8bd;
+  --accent: #7886f2;
+  --accent-hover: #aeb9ff;
+  --accent-glow: rgba(120, 134, 242, 0.16);
+  --action: #4956c6;
+  --action-hover: #5361d3;
   --success: #22c55e;
   --warning: #f59e0b;
   --danger: #ef4444;
   --info: #3b82f6;
-  --gradient-start: #6366f1;
-  --gradient-end: #a855f7;
+  --gradient-start: #7886f2;
+  --gradient-end: #8b9aff;
 }
 
 * {
@@ -51,11 +55,9 @@ body {
    Glassmorphism card
    ────────────────────────────────────────── */
 .glass-card {
-  background: rgba(22, 22, 31, 0.7);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: 12px;
 }
 
 .glass-card-hover:hover {
@@ -78,21 +80,19 @@ body {
    Glow button
    ────────────────────────────────────────── */
 .btn-glow {
-  background: linear-gradient(135deg, var(--gradient-start), var(--gradient-end));
-  border: none;
-  border-radius: 12px;
+  background: var(--action);
+  border: 1px solid transparent;
+  border-radius: 8px;
   color: white;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.3s ease;
-  box-shadow: 0 4px 15px var(--accent-glow);
+  transition: background-color 0.15s ease;
 }
-.btn-glow:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 25px var(--accent-glow);
-}
-.btn-glow:active {
-  transform: translateY(0);
+.btn-glow:hover:not(:disabled) { background: var(--action-hover); }
+.btn-glow:disabled,
+.btn-secondary:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 /* ──────────────────────────────────────────
@@ -126,20 +126,33 @@ body {
 .typing-dot:nth-child(1) { animation-delay: -0.32s; }
 .typing-dot:nth-child(2) { animation-delay: -0.16s; }
 
-/* ──────────────────────────────────────────
-   Sidebar active link
-   ────────────────────────────────────────── */
-.nav-link-active {
-  background: linear-gradient(90deg, rgba(99,102,241,0.15), transparent);
-  border-left: 3px solid var(--accent);
+.form-input {
+  min-height: 2.75rem;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-input);
+  padding: 0.5rem 0.75rem;
+  color: var(--text-primary);
+  font-size: 1rem;
+}
+
+.workspace-mobile-header { height: var(--workspace-mobile-header); }
+.workspace-link {
+  display: block;
+  padding: 0.625rem 0.75rem;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.workspace-link:hover { background: var(--bg-input); color: var(--text-primary); }
+.workspace-link[aria-current="page"] {
+  background: var(--accent-glow);
   color: var(--accent-hover);
 }
 
-/* ──────────────────────────────────────────
-   Animations
-   ────────────────────────────────────────── */
-
-/* Fade in up */
 @keyframes fadeInUp {
   from { opacity: 0; transform: translateY(16px); }
   to { opacity: 1; transform: translateY(0); }
@@ -274,4 +287,17 @@ body {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
+}
+
+@media (min-width: 1024px) {
+  :root { --workspace-mobile-header: 0px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

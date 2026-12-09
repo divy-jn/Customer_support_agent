@@ -1,328 +1,280 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SkeletonTable } from "../../components/LoadingSkeleton";
-import EmptyState from "../../components/EmptyState";
 import ClaimEvidencePanel from "../../components/ClaimEvidencePanel";
 import { useToast } from "../../components/Toast";
 import { API_BASE } from "../../lib/api";
 import { agentFetch } from "../../lib/agent-auth";
 
-const STATUS_OPTIONS = ["open", "in_progress", "pending_customer", "escalated", "closed"];
+const PAGE_SIZE = 50;
+const STATUS_OPTIONS = ["open", "in_progress", "pending_customer", "escalated", "closed", "closed_inactivity"];
 const PRIORITY_OPTIONS = ["low", "medium", "high", "critical"];
+const fieldClass = "min-h-10 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-3 text-base sm:text-sm";
 
-function getBadgeClass(status) {
-  const map = {
-    open: "badge-open", closed: "badge-closed", pending_customer: "badge-pending",
-    escalated: "badge-escalated", in_progress: "badge-in_progress",
-    critical: "badge-critical", high: "badge-high", medium: "badge-medium", low: "badge-low",
-  };
-  return map[status] || "badge-medium";
+function label(value) {
+  return value?.replaceAll("_", " ") || "—";
+}
+
+function lookupError(status, ticketId) {
+  if (status === 404) return `Ticket #${ticketId} was not found.`;
+  if (status === 403) return "You don’t have permission to open this ticket.";
+  return "Could not open the ticket. Please try again.";
+}
+
+function StatusField({ ticket, onChange, updating, className }) {
+  return (
+    <select aria-label={`Status for ticket #${ticket.id}`} value={ticket.status} disabled={updating}
+      onChange={(event) => onChange(ticket.id, event.target.value)}
+      className={`${className} capitalize disabled:opacity-50`}>
+      {STATUS_OPTIONS.map((status) => <option key={status} value={status}>{label(status)}</option>)}
+    </select>
+  );
 }
 
 export default function TicketsPage() {
-  const [tickets, setTickets] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [directory, setDirectory] = useState({ status: "loading" });
+  const [pageIndex, setPageIndex] = useState(0);
+  const [revision, setRevision] = useState(0);
   const [searchId, setSearchId] = useState("");
+  const [searchState, setSearchState] = useState({ status: "idle" });
   const [selectedTicket, setSelectedTicket] = useState(null);
   const [filterStatus, setFilterStatus] = useState("");
   const [filterPriority, setFilterPriority] = useState("");
-  const [updatingTicketId, setUpdatingTicketId] = useState(null);
+  const [updating, setUpdating] = useState(new Set());
   const { toast, ToastContainer } = useToast();
-  const pendingRequestsRef = useRef({});
-  const searchRequestRef = useRef(null);
-
-  const fetchTickets = useCallback(async () => {
-    try {
-      const res = await agentFetch(`${API_BASE}/api/v1/tickets?limit=50`);
-      if (res.ok) {
-        const data = await res.json();
-        setTickets(Array.isArray(data) ? data : (data.data || []));
-      } else {
-        console.error("Failed to fetch tickets:", res.status);
-      }
-    } catch (err) {
-      console.error("Failed to fetch tickets:", err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const requestIds = useRef(new Map());
+  const inFlight = useRef(new Set());
+  const searchRequest = useRef(null);
+  const detailHeading = useRef(null);
+  const detailTrigger = useRef(null);
 
   useEffect(() => {
-    (async () => {
-      await fetchTickets();
-    })();
-    return () => searchRequestRef.current?.abort();
-  }, [fetchTickets]);
-
-  const selectTicket = (ticket) => {
-    searchRequestRef.current?.abort();
-    setSelectedTicket(ticket);
-  };
-
-  const searchTicket = async (e) => {
-    e.preventDefault();
-    if (!searchId.trim()) return;
-    selectTicket(null);
     const controller = new AbortController();
-    searchRequestRef.current = controller;
-    try {
-      const res = await agentFetch(`${API_BASE}/api/v1/tickets/${searchId}`, { signal: controller.signal });
-      if (res.ok) {
-        const data = await res.json();
-        if (!controller.signal.aborted) setSelectedTicket(data);
-      } else if (!controller.signal.aborted) {
-        toast(`Ticket #${searchId} not found`, "error");
-      }
-    } catch {
-      if (!controller.signal.aborted) toast("Failed to connect to server", "error");
-    }
-  };
-
-  // Inline status update
-  const updateTicketStatus = async (ticketId, newStatus) => {
-    setUpdatingTicketId(ticketId);
-    try {
-      const actionKey = `${ticketId}-${newStatus}`;
-      if (!pendingRequestsRef.current[actionKey]) {
-        pendingRequestsRef.current[actionKey] = crypto.randomUUID();
-      }
-      const reqId = pendingRequestsRef.current[actionKey];
-
-      const res = await agentFetch(`${API_BASE}/api/v1/tickets/${ticketId}`, {
-        method: "PATCH",
-        headers: { 
-          "Content-Type": "application/json",
-          "X-Client-Request-Id": reqId
-        },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      if (res.ok) {
-        delete pendingRequestsRef.current[actionKey];
-        setTickets((prev) =>
-          prev.map((t) => (t.id === ticketId ? { ...t, status: newStatus } : t))
-        );
-        if (selectedTicket?.id === ticketId) {
-          setSelectedTicket((prev) => ({ ...prev, status: newStatus }));
+    async function loadTickets() {
+      setDirectory({ status: "loading" });
+      try {
+        const params = new URLSearchParams({ limit: String(PAGE_SIZE + 1) });
+        if (pageIndex) params.set("offset", String(pageIndex * PAGE_SIZE));
+        if (filterStatus) params.set("status", filterStatus);
+        const response = await agentFetch(`${API_BASE}/api/v1/tickets?${params}`, { signal: controller.signal });
+        if (!response.ok) throw new Error("Ticket request failed.");
+        const data = await response.json();
+        const tickets = Array.isArray(data) ? data : data?.data;
+        if (!Array.isArray(tickets)) throw new Error("Unexpected ticket response.");
+        if (!controller.signal.aborted) {
+          setDirectory({ status: "ready", tickets: tickets.slice(0, PAGE_SIZE), hasMore: tickets.length > PAGE_SIZE });
         }
-        toast(`Ticket #${ticketId} → ${newStatus.replace("_", " ")}`, "success");
-      } else {
-        toast("Failed to update ticket status", "error");
+      } catch {
+        if (!controller.signal.aborted) setDirectory({ status: "error" });
       }
-    } catch {
-      toast("Network error", "error");
-    } finally {
-      setUpdatingTicketId(null);
     }
-  };
+    void loadTickets();
+    return () => controller.abort();
+  }, [filterStatus, pageIndex, revision]);
 
-  // Filter tickets
-  const filteredTickets = tickets.filter((t) => {
-    if (filterStatus && t.status !== filterStatus) return false;
-    if (filterPriority && t.priority !== filterPriority) return false;
-    return true;
-  });
+  useEffect(() => () => searchRequest.current?.abort(), []);
+  const selectedId = selectedTicket?.id;
+  useEffect(() => {
+    if (selectedId != null) detailHeading.current?.focus();
+  }, [selectedId]);
 
-  if (loading) {
-    return (
-      <div className="p-6 page-enter">
-        <SkeletonTable rows={8} cols={6} />
-      </div>
-    );
+  function chooseTicket(ticket, trigger) {
+    searchRequest.current?.abort();
+    setSearchState({ status: "idle" });
+    detailTrigger.current = trigger;
+    setSelectedTicket(ticket);
   }
 
+  async function searchTicket(event) {
+    event.preventDefault();
+    const id = searchId.trim();
+    if (!/^\d+$/.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) <= 0) {
+      setSearchState({ status: "error", message: "Enter a positive ticket number." });
+      return;
+    }
+    searchRequest.current?.abort();
+    detailTrigger.current = event.currentTarget.elements.namedItem("ticketNumber");
+    setSelectedTicket(null);
+    setSearchState({ status: "loading" });
+    const controller = new AbortController();
+    searchRequest.current = controller;
+    try {
+      const response = await agentFetch(`${API_BASE}/api/v1/tickets/${encodeURIComponent(id)}`, { signal: controller.signal });
+      if (!response.ok) throw new Error(lookupError(response.status, id));
+      const ticket = await response.json();
+      if (!controller.signal.aborted) {
+        setSelectedTicket(ticket);
+        setSearchState({ status: "idle" });
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setSearchState({ status: "error", message: error.message });
+    }
+  }
+
+  async function updateTicketStatus(ticketId, status) {
+    if (inFlight.current.has(ticketId)) return;
+    inFlight.current.add(ticketId);
+    setUpdating(new Set(inFlight.current));
+    const action = `${ticketId}-${status}`;
+    if (!requestIds.current.has(action)) requestIds.current.set(action, crypto.randomUUID());
+    try {
+      const response = await agentFetch(`${API_BASE}/api/v1/tickets/${ticketId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Client-Request-Id": requestIds.current.get(action),
+        },
+        body: JSON.stringify({ status }),
+      });
+      if (!response.ok) throw new Error("Could not update ticket status. Please try again.");
+      requestIds.current.delete(action);
+      const updatedRow = (ticket) => ticket?.id === ticketId ? { ...ticket, status } : ticket;
+      setSelectedTicket(updatedRow);
+      setDirectory((current) => current.status === "ready"
+        ? { ...current, tickets: current.tickets.map(updatedRow) }
+        : current);
+      if (filterStatus || directory.status === "loading") setRevision((current) => current + 1);
+      toast(`Ticket #${ticketId} moved to ${label(status)}.`, "success");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      inFlight.current.delete(ticketId);
+      setUpdating(new Set(inFlight.current));
+    }
+  }
+
+  function changeStatusFilter(value) {
+    setPageIndex(0);
+    setFilterStatus(value);
+  }
+
+  const filteredTickets = directory.tickets?.filter((ticket) => !filterPriority || ticket.priority === filterPriority) ?? [];
+
   return (
-    <div className="p-6 space-y-6 page-enter">
+    <div className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6 lg:p-8">
       <ToastContainer />
-
-      {/* Header */}
-      <div className="flex items-center justify-between flex-wrap gap-4">
+      <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold">Support Tickets</h2>
-          <p className="text-sm text-[var(--text-muted)] mt-1">
-            {filteredTickets.length} of {tickets.length} tickets shown
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Support tickets</h1>
+          <p className="mt-1 text-sm text-[var(--text-muted)]">Review cases, update status and inspect claim evidence.</p>
         </div>
-        <form onSubmit={searchTicket} className="flex gap-2">
-          <input
-            type="number"
-            value={searchId}
-            onChange={(e) => setSearchId(e.target.value)}
-            placeholder="Ticket #"
-            className="bg-[var(--bg-input)] border border-[var(--border)] rounded-xl px-4 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-glow)] w-32"
-          />
-          <button type="submit" className="btn-glow px-4 py-2 text-sm">
-            Search
-          </button>
+        <form role="search" aria-label="Find a ticket" onSubmit={searchTicket} className="w-full space-y-1.5 sm:w-auto">
+          <label htmlFor="ticket-number" className="text-sm font-medium">Ticket number</label>
+          <div className="flex gap-2">
+            <input id="ticket-number" name="ticketNumber" inputMode="numeric"
+              value={searchId} onChange={(event) => { searchRequest.current?.abort(); setSearchId(event.target.value); setSearchState({ status: "idle" }); }} placeholder="Ticket #"
+              aria-describedby={searchState.status === "error" ? "ticket-search-error" : undefined}
+              className={`${fieldClass} w-full min-w-0 sm:w-32`} />
+            <button type="submit" disabled={searchState.status === "loading"} className="btn-glow shrink-0 px-4 text-sm disabled:opacity-50">
+              {searchState.status === "loading" ? "Searching…" : "Search"}
+            </button>
+          </div>
+          {searchState.status === "error" && <p id="ticket-search-error" role="alert" className="text-sm text-red-300">{searchState.message}</p>}
         </form>
-      </div>
+      </header>
 
-      {/* Filters */}
-      <div className="flex items-center gap-3 flex-wrap">
-        <span className="text-xs text-[var(--text-muted)] uppercase tracking-wider font-medium">
-          Filters:
-        </span>
-        <select
-          value={filterStatus}
-          onChange={(e) => setFilterStatus(e.target.value)}
-          className="bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-3 py-1.5 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
-        >
-          <option value="">All Statuses</option>
-          {STATUS_OPTIONS.map((s) => (
-            <option key={s} value={s}>{s.replace("_", " ")}</option>
-          ))}
-        </select>
-        <select
-          value={filterPriority}
-          onChange={(e) => setFilterPriority(e.target.value)}
-          className="bg-[var(--bg-input)] border border-[var(--border)] rounded-lg px-3 py-1.5 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
-        >
-          <option value="">All Priorities</option>
-          {PRIORITY_OPTIONS.map((p) => (
-            <option key={p} value={p}>{p}</option>
-          ))}
-        </select>
-        {(filterStatus || filterPriority) && (
-          <button
-            onClick={() => { setFilterStatus(""); setFilterPriority(""); }}
-            className="text-xs text-[var(--accent)] hover:underline"
-          >
-            Clear filters
-          </button>
-        )}
-      </div>
-
-      {/* Selected Ticket Detail */}
       {selectedTicket && (
-        <div className="glass-card p-6 animate-fade-in">
-          {selectedTicket.error ? (
-            <p className="text-sm text-red-400">{selectedTicket.error}</p>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-semibold">Ticket #{selectedTicket.id}</h3>
-                <button
-                  onClick={() => selectTicket(null)}
-                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] text-sm"
-                >
-                  ✕ Close
-                </button>
-              </div>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-                <div>
-                  <p className="text-[var(--text-muted)] text-xs">Customer</p>
-                  <p className="font-medium">{selectedTicket.customers?.name || `ID: ${selectedTicket.customer_id}`}</p>
-                </div>
-                <div>
-                  <p className="text-[var(--text-muted)] text-xs mb-1">Status</p>
-                  <select
-                    value={selectedTicket.status}
-                    onChange={(e) => updateTicketStatus(selectedTicket.id, e.target.value)}
-                    className={`text-xs px-2 py-1 rounded font-bold bg-[var(--bg-input)] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] ${
-                      updatingTicketId === selectedTicket.id ? "opacity-50" : ""
-                    }`}
-                  >
-                    {STATUS_OPTIONS.map((s) => (
-                      <option key={s} value={s}>{s.replace("_", " ")}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <p className="text-[var(--text-muted)] text-xs">Priority</p>
-                  <span className={`badge ${getBadgeClass(selectedTicket.priority)}`}>{selectedTicket.priority}</span>
-                </div>
-                <div>
-                  <p className="text-[var(--text-muted)] text-xs">Type</p>
-                  <p className="font-medium capitalize">{selectedTicket.type?.replace("_", " ")}</p>
-                </div>
-              </div>
-              <div>
-                <p className="text-[var(--text-muted)] text-xs mb-1">Subject</p>
-                <p className="text-sm">{selectedTicket.subject}</p>
-              </div>
-              <div>
-                <p className="text-[var(--text-muted)] text-xs mb-1">Description</p>
-                <p className="text-sm text-[var(--text-secondary)]">{selectedTicket.description}</p>
-              </div>
-              {selectedTicket.resolution && (
-                <div>
-                  <p className="text-[var(--text-muted)] text-xs mb-1">Resolution</p>
-                  <p className="text-sm text-emerald-400">{selectedTicket.resolution}</p>
-                </div>
-              )}
-              <ClaimEvidencePanel key={selectedTicket.id} ticketId={selectedTicket.id} />
+        <section aria-labelledby="ticket-heading" className="glass-card space-y-4 p-4 sm:p-5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 id="ticket-heading" ref={detailHeading} tabIndex={-1} className="text-lg font-semibold">Ticket #{selectedTicket.id}</h2>
+              <p className="mt-1 break-words text-sm">{selectedTicket.subject}</p>
             </div>
+            <button type="button" onClick={() => { setSelectedTicket(null); detailTrigger.current?.focus(); }}
+              className="btn-secondary px-3 py-2 text-sm">Close</button>
+          </div>
+          <dl className="grid grid-cols-2 gap-4 text-sm md:grid-cols-4">
+            <div><dt className="text-xs text-[var(--text-muted)]">Customer</dt><dd className="mt-1 break-words font-medium">{selectedTicket.customers?.name || `#${selectedTicket.customer_id}`}</dd></div>
+            <div><dt className="text-xs text-[var(--text-muted)]">Status</dt><dd className="mt-1"><StatusField ticket={selectedTicket} onChange={updateTicketStatus} updating={updating.has(selectedTicket.id)} className={`${fieldClass} max-w-full`} /></dd></div>
+            <div><dt className="text-xs text-[var(--text-muted)]">Priority</dt><dd className="mt-1 capitalize"><span className={`badge badge-${selectedTicket.priority}`}>{label(selectedTicket.priority)}</span></dd></div>
+            <div><dt className="text-xs text-[var(--text-muted)]">Type</dt><dd className="mt-1 capitalize">{label(selectedTicket.type)}</dd></div>
+          </dl>
+          {selectedTicket.description && <p className="break-words text-sm text-[var(--text-secondary)]">{selectedTicket.description}</p>}
+          {selectedTicket.resolution && <div><h3 className="text-sm font-semibold">Resolution</h3><p className="mt-1 break-words text-sm">{selectedTicket.resolution}</p></div>}
+          <ClaimEvidencePanel key={selectedTicket.id} ticketId={selectedTicket.id} />
+        </section>
+      )}
+
+      <section aria-label="Ticket directory" className="glass-card min-w-0 overflow-hidden">
+        <div className="flex flex-wrap items-end gap-3 border-b border-[var(--border)] p-4">
+          <label className="grid gap-1 text-sm font-medium">
+            Status
+            <select className={`${fieldClass} capitalize`} value={filterStatus} onChange={(event) => changeStatusFilter(event.target.value)}>
+              <option value="">All statuses</option>
+              {STATUS_OPTIONS.map((status) => <option key={status} value={status}>{label(status)}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1 text-sm font-medium">
+            Priority on this page
+            <select className={`${fieldClass} capitalize`} value={filterPriority} onChange={(event) => setFilterPriority(event.target.value)}>
+              <option value="">All priorities</option>
+              {PRIORITY_OPTIONS.map((priority) => <option key={priority} value={priority}>{priority}</option>)}
+            </select>
+          </label>
+          {(filterStatus || filterPriority) && (
+            <button type="button" onClick={() => { changeStatusFilter(""); setFilterPriority(""); }} className="btn-secondary min-h-10 px-3 text-sm">Clear filters</button>
           )}
         </div>
-      )}
 
-      {/* Tickets Table */}
-      {filteredTickets.length === 0 ? (
-        <EmptyState
-          icon="🎫"
-          title="No tickets match your filters"
-          description="Try adjusting your filter criteria."
-          action={{ label: "Clear Filters", onClick: () => { setFilterStatus(""); setFilterPriority(""); } }}
-        />
-      ) : (
-        <div className="glass-card overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr className="border-b border-[var(--border)]">
-                  <th className="text-left text-xs font-medium text-[var(--text-muted)] uppercase tracking-wider px-5 py-3">ID</th>
-                  <th className="text-left text-xs font-medium text-[var(--text-muted)] uppercase tracking-wider px-5 py-3">Subject</th>
-                  <th className="text-left text-xs font-medium text-[var(--text-muted)] uppercase tracking-wider px-5 py-3">Type</th>
-                  <th className="text-left text-xs font-medium text-[var(--text-muted)] uppercase tracking-wider px-5 py-3">Status</th>
-                  <th className="text-left text-xs font-medium text-[var(--text-muted)] uppercase tracking-wider px-5 py-3">Priority</th>
-                  <th className="text-left text-xs font-medium text-[var(--text-muted)] uppercase tracking-wider px-5 py-3">Rating</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredTickets.map((ticket, i) => (
-                  <tr
-                    key={ticket.id || i}
-                    onClick={() => selectTicket(ticket)}
-                    className="border-b border-[var(--border)]/50 cursor-pointer hover:bg-[var(--bg-input)] transition-colors"
-                  >
-                    <td className="px-5 py-3 text-sm font-mono text-[var(--accent-hover)]">#{ticket.id}</td>
-                    <td className="px-5 py-3 text-sm">
-                      <button
-                        type="button"
-                        className="max-w-56 truncate text-left hover:underline"
-                        onClick={(event) => { event.stopPropagation(); selectTicket(ticket); }}
-                      >
-                        {ticket.subject}
-                      </button>
-                    </td>
-                    <td className="px-5 py-3 text-sm capitalize text-[var(--text-secondary)]">{ticket.type?.replace("_", " ")}</td>
-                    <td className="px-5 py-3">
-                      <select
-                        value={ticket.status}
-                        onChange={(e) => { e.stopPropagation(); updateTicketStatus(ticket.id, e.target.value); }}
-                        onClick={(e) => e.stopPropagation()}
-                        className={`badge ${getBadgeClass(ticket.status)} bg-transparent border-none cursor-pointer focus:outline-none`}
-                      >
-                        {STATUS_OPTIONS.map((s) => (
-                          <option key={s} value={s}>{s.replace("_", " ")}</option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="px-5 py-3">
-                      <span className={`badge ${getBadgeClass(ticket.priority)}`}>{ticket.priority}</span>
-                    </td>
-                    <td className="px-5 py-3 text-sm text-[var(--text-muted)]">
-                      {ticket.satisfaction_rating
-                        ? `${"★".repeat(ticket.satisfaction_rating)}${"☆".repeat(5 - ticket.satisfaction_rating)}`
-                        : "—"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        {directory.status === "loading" && <div className="p-4" role="status"><span className="sr-only">Loading tickets</span><SkeletonTable rows={6} cols={4} /></div>}
+        {directory.status === "error" && (
+          <div className="space-y-3 p-4">
+            <p role="alert" className="text-sm text-red-300">Could not load the ticket list.</p>
+            <button type="button" onClick={() => setRevision((current) => current + 1)} className="btn-secondary px-3 py-2 text-sm">Retry tickets</button>
           </div>
-        </div>
-      )}
+        )}
+        {directory.status === "ready" && (
+          <>
+            {filteredTickets.length ? (
+              <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Support tickets table">
+                <table className="w-full border-collapse text-left text-sm">
+                  <thead className="text-xs font-medium text-[var(--text-muted)]">
+                    <tr className="border-b border-[var(--border)]">
+                      <th scope="col" className="px-4 py-3">Subject</th>
+                      <th scope="col" className="px-2 py-3">Status</th>
+                      <th scope="col" className="px-3 py-3">Priority</th>
+                      <th scope="col" className="hidden px-3 py-3 sm:table-cell">Type</th>
+                      <th scope="col" className="hidden px-4 py-3 sm:table-cell">Rating</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredTickets.map((ticket) => (
+                      <tr key={ticket.id} className="border-b border-[var(--border)] last:border-b-0 hover:bg-[var(--bg-input)]">
+                        <td className="px-4 py-3">
+                          <button type="button" onClick={(event) => chooseTicket(ticket, event.currentTarget)}
+                            className="break-words text-left font-medium hover:underline">{ticket.subject}</button>
+                          <span className="mt-1 block text-xs text-[var(--text-muted)]">#{ticket.id}</span>
+                        </td>
+                        <td className="px-2 py-3">
+                          <StatusField ticket={ticket} onChange={updateTicketStatus} updating={updating.has(ticket.id)}
+                            className="max-w-[6.5rem] rounded-md border border-[var(--border)] bg-[var(--bg-input)] px-1.5 py-2 text-sm sm:max-w-none" />
+                        </td>
+                        <td className="px-3 py-3"><span className={`badge badge-${ticket.priority} capitalize`}>{label(ticket.priority)}</span></td>
+                        <td className="hidden px-3 py-3 capitalize text-[var(--text-secondary)] sm:table-cell">{label(ticket.type)}</td>
+                        <td className="hidden px-4 py-3 tabular-nums text-[var(--text-secondary)] sm:table-cell">{ticket.satisfaction_rating == null ? "—" : `${ticket.satisfaction_rating}/5`}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="p-5 text-sm text-[var(--text-muted)]">{filterPriority ? "No tickets match this priority on the current page." : "No tickets to show on this page."}</p>
+            )}
+            <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] p-4">
+              <p role="status" className="text-xs text-[var(--text-muted)]">
+                Page {pageIndex + 1} · {filteredTickets.length} of {directory.tickets.length} on this page
+              </p>
+              {(pageIndex > 0 || directory.hasMore) && (
+                <nav aria-label="Ticket pages" className="flex gap-2">
+                  <button type="button" disabled={!pageIndex} onClick={() => setPageIndex((current) => current - 1)} className="btn-secondary px-3 py-2 text-sm disabled:opacity-50">Previous</button>
+                  <button type="button" disabled={!directory.hasMore} onClick={() => setPageIndex((current) => current + 1)} className="btn-secondary px-3 py-2 text-sm disabled:opacity-50">Next</button>
+                </nav>
+              )}
+            </footer>
+          </>
+        )}
+      </section>
     </div>
   );
 }

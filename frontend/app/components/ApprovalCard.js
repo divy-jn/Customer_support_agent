@@ -45,7 +45,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
       {/* ── 1. PENDING PROPOSAL ── */}
       {status === "pending" && (
         <div className="bg-indigo-950/40 border border-indigo-500/30 rounded-xl p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-indigo-300 flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-indigo-400 animate-pulse" />
               Confirmation Required: {actionTitle}
@@ -57,10 +57,10 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
             )}
           </div>
           <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-            This action modifies your order record. Please review and provide explicit consent to proceed.
+            This action modifies your order record. Check the order number before confirming.
           </p>
 
-          <div className="flex gap-2 pt-1">
+          <div className="flex flex-wrap gap-2 pt-1">
             <button
               type="button"
               disabled={!isLatest}
@@ -86,7 +86,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
       {/* ── 2. AMBIGUOUS AFFIRMATION (CLARIFICATION) ── */}
       {status === "ambiguous" && (
         <div className="bg-amber-950/40 border border-amber-500/30 rounded-xl p-3.5 space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-amber-300 flex items-center gap-1.5">
               <span>⚠️</span> Ambiguous Request — Clarification Needed
             </span>
@@ -99,7 +99,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
           <p className="text-[11px] text-amber-200/80 leading-relaxed">
             Your recent response was ambiguous because of a context switch. Did you intend to confirm {actionTitle} for Order #{orderId}?
           </p>
-          <div className="flex gap-2 pt-1">
+          <div className="flex flex-wrap gap-2 pt-1">
             <button
               type="button"
               disabled={!isLatest}
@@ -127,7 +127,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
         <div className="bg-blue-950/40 border border-blue-500/30 rounded-xl p-3 flex items-center gap-2.5 text-blue-200">
           <span className="w-4 h-4 border-2 border-blue-400/40 border-t-blue-400 rounded-full animate-spin shrink-0" />
           <span className="text-[11px] font-medium">
-            Processing {actionTitle} with authoritative ledger...
+            We’re processing your request.
           </span>
         </div>
       )}
@@ -136,11 +136,11 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
       {status === "succeeded" && authoritative && (
         <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-xl p-3 space-y-1 text-emerald-200">
           <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
-            <span>✓</span> Authoritative Success: {actionTitle} Succeeded
+            <span aria-hidden="true">✓</span> {actionTitle} confirmed
           </div>
           {orderId && (
             <p className="text-[11px] text-emerald-200/80">
-              Order #{orderId} has been successfully updated in the official database.
+              We updated order #{orderId}.
             </p>
           )}
           {operation_key && (
@@ -158,7 +158,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
             <span>✕</span> {actionTitle} Failed
           </div>
           <p className="text-[11px] text-red-200/80">
-            {error || "The operation could not be completed by the authoritative ledger."}
+            {error || "We couldn’t complete your request. Contact support for help."}
           </p>
         </div>
       )}
@@ -170,7 +170,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
             <span>⚠️</span> Outcome Uncertain — Verification Active
           </div>
           <p className="text-[11px] text-amber-200/80 leading-relaxed">
-            The operation timed out before confirmation was received. Idempotent background reconciliation is active. Please do not retry immediately.
+            We’re checking whether your request went through. Please wait before trying again.
           </p>
         </div>
       )}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 
 /**
  * Toast notification component with auto-dismiss.
@@ -44,8 +44,19 @@ let _toastId = 0;
 
 export function useToast(autoDismissMs = 4000) {
   const [toasts, setToasts] = useState([]);
+  const timers = useRef(new Map());
+
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const id of pending.values()) clearTimeout(id);
+      pending.clear();
+    };
+  }, []);
 
   const removeToast = useCallback((id) => {
+    clearTimeout(timers.current.get(id));
+    timers.current.delete(id);
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
@@ -54,7 +65,7 @@ export function useToast(autoDismissMs = 4000) {
       const id = ++_toastId;
       setToasts((prev) => [...prev, { id, message, variant }]);
       if (autoDismissMs > 0) {
-        setTimeout(() => removeToast(id), autoDismissMs);
+        timers.current.set(id, setTimeout(() => removeToast(id), autoDismissMs));
       }
     },
     [autoDismissMs, removeToast]
@@ -72,7 +83,7 @@ export function useToast(autoDismissMs = 4000) {
           flexDirection: "column",
           gap: 8,
           pointerEvents: "none",
-          maxWidth: 380,
+          maxWidth: "min(380px, calc(100vw - 32px))",
         }}
       >
         {toasts.map((t) => {
@@ -95,6 +106,7 @@ export function useToast(autoDismissMs = 4000) {
               }}
             >
               <span
+                aria-hidden="true"
                 style={{
                   width: 24,
                   height: 24,
@@ -113,7 +125,10 @@ export function useToast(autoDismissMs = 4000) {
                 {v.icon}
               </span>
               <span
+                role={t.variant === "error" ? "alert" : "status"}
                 style={{
+                  minWidth: 0,
+                  overflowWrap: "anywhere",
                   fontSize: 13,
                   fontWeight: 500,
                   color: v.color,
@@ -123,6 +138,8 @@ export function useToast(autoDismissMs = 4000) {
                 {t.message}
               </span>
               <button
+                type="button"
+                aria-label="Dismiss notification"
                 onClick={() => removeToast(t.id)}
                 style={{
                   background: "none",

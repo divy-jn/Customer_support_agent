@@ -104,7 +104,7 @@ jobs:
         run: python -m pytest tests -q -m "not llm_eval"
 
   frontend:
-    name: Frontend lint and production build
+    name: Frontend build and browser checks
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -122,6 +122,12 @@ jobs:
         run: npm run lint
       - name: Build
         run: npm run build
+      - name: Frontend unit tests
+        run: npm run test:unit
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run browser tests with mocked services
+        run: npm run test:e2e:mock
 
   postgres-integration:
     name: Real PostgreSQL Idempotency & Concurrency Tests

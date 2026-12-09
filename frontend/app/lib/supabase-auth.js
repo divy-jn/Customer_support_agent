@@ -7,17 +7,21 @@ const tokenKeys = {
 const STAFF_ROLE_KEY = "intellisupport_staff_role";
 const AUTH_CHANGE = "intellisupport-auth-change";
 
+function tokenExpiry(token) {
+  if (!token) return 0;
+  try {
+    // Used for session display only. The API verifies signature and permissions.
+    const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return Number.isFinite(payload.exp) ? payload.exp * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export function getPortalToken(portal) {
   if (typeof window === "undefined") return null;
   const token = localStorage.getItem(tokenKeys[portal]);
-  if (!token) return null;
-  try {
-    // Check expiry for the UI. The API verifies the signature and permissions.
-    const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
-    return payload.exp * 1000 > Date.now() ? token : null;
-  } catch {
-    return null;
-  }
+  return tokenExpiry(token) > Date.now() ? token : null;
 }
 
 export function getStaffRole() {
@@ -25,11 +29,34 @@ export function getStaffRole() {
 }
 
 export function subscribeToAuth(onChange) {
-  window.addEventListener(AUTH_CHANGE, onChange);
-  window.addEventListener("storage", onChange);
+  let expiryTimer;
+  function scheduleExpiry() {
+    window.clearTimeout(expiryTimer);
+    const now = Date.now();
+    const nextExpiry = Math.min(...Object.values(tokenKeys)
+      .map((key) => tokenExpiry(localStorage.getItem(key)))
+      .filter((expiry) => expiry > now));
+    if (Number.isFinite(nextExpiry)) {
+      expiryTimer = window.setTimeout(update, Math.min(nextExpiry - now, 2 ** 31 - 1));
+    }
+  }
+
+  function update() {
+    scheduleExpiry();
+    onChange();
+  }
+
+  scheduleExpiry();
+  window.addEventListener(AUTH_CHANGE, update);
+  window.addEventListener("storage", update);
+  window.addEventListener("pageshow", update);
+  document.addEventListener("visibilitychange", update);
   return () => {
-    window.removeEventListener(AUTH_CHANGE, onChange);
-    window.removeEventListener("storage", onChange);
+    window.clearTimeout(expiryTimer);
+    window.removeEventListener(AUTH_CHANGE, update);
+    window.removeEventListener("storage", update);
+    window.removeEventListener("pageshow", update);
+    document.removeEventListener("visibilitychange", update);
   };
 }
 
@@ -116,7 +143,9 @@ export async function resetPassword(token, password) {
       throw new Error(msg || "Choose a different, stronger password.");
     }
     if (response.status === 401 || response.status === 403) {
-      throw new Error("This reset session has expired. Use a fresh reset code.");
+      const expired = new Error("This reset session has expired. Use a fresh reset code.");
+      expired.code = "reset_session_expired";
+      throw expired;
     }
     throw new Error("Could not update your password. Please try again.");
   }

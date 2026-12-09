@@ -6,6 +6,10 @@ export const metadata = {
     "Intelligent multi-agent customer support system powered by LangGraph, MCP, and RAG.",
 };
 
+export const viewport = {
+  interactiveWidget: "resizes-content",
+};
+
 export default function RootLayout({ children }) {
   return (
     <html

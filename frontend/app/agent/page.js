@@ -1,334 +1,195 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { SkeletonCard } from "../components/LoadingSkeleton";
-import EmptyState from "../components/EmptyState";
 import { API_BASE } from "../lib/api";
 import { agentFetch } from "../lib/agent-auth";
 
-// ── Animated Counter Hook ──
-function useAnimatedCounter(target, duration = 800) {
-  const [value, setValue] = useState(0);
-  const frameRef = useRef(null);
+const initialPanel = { data: null, updatedAt: null, failed: false };
 
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (target == null || target === 0) { setValue(0); return; }
-    const start = performance.now();
-    const from = 0;
-    const animate = (now) => {
-      const elapsed = now - start;
-      const progress = Math.min(elapsed / duration, 1);
-      // Ease out cubic
-      const eased = 1 - Math.pow(1 - progress, 3);
-      setValue(Math.round(from + (target - from) * eased));
-      if (progress < 1) {
-        frameRef.current = requestAnimationFrame(animate);
-      }
-    };
-    frameRef.current = requestAnimationFrame(animate);
-    return () => cancelAnimationFrame(frameRef.current);
-  }, [target, duration]);
-
-  return value;
+function PanelNotice({ panel, label }) {
+  if (!panel.failed) return null;
+  return (
+    <p role="status" className="rounded-lg border border-amber-400/25 bg-amber-400/5 px-4 py-3 text-sm text-amber-200">
+      {panel.data === null ? `Could not load ${label}.` : `Could not refresh ${label}. Showing the last successful result.`}
+    </p>
+  );
 }
 
-function StatCard({ title, value, icon, color, subtext }) {
-  const animatedValue = useAnimatedCounter(typeof value === "number" ? value : null);
-  const displayValue = typeof value === "number" ? animatedValue : value;
+function UpdatedAt({ date }) {
+  if (!date) return null;
+  return <time dateTime={date.toISOString()} className="text-xs text-[var(--text-muted)]">Updated {date.toLocaleTimeString()}</time>;
+}
 
+function StatCard({ title, value, note }) {
   return (
-    <div className="glass-card glass-card-hover p-5 animate-fade-in">
-      <div className="flex items-start justify-between">
-        <div>
-          <p className="text-xs text-[var(--text-muted)] uppercase tracking-wider font-medium">
-            {title}
-          </p>
-          <p className="text-3xl font-bold mt-2 count-up" style={{ color }}>
-            {displayValue ?? "—"}
-          </p>
-          {subtext && (
-            <p className="text-xs text-[var(--text-muted)] mt-1">{subtext}</p>
-          )}
-        </div>
-        <div
-          className="w-10 h-10 rounded-xl flex items-center justify-center text-lg"
-          style={{ background: `${color}15`, color }}
-        >
-          {icon}
-        </div>
-      </div>
+    <div className="glass-card min-w-0 p-4 sm:p-5">
+      <dt className="text-sm text-[var(--text-secondary)]">{title}</dt>
+      <dd className="mt-2 text-2xl font-semibold tabular-nums sm:text-3xl">
+        {value ?? "—"}
+        {note && <span className="mt-1 block text-xs font-normal text-[var(--text-muted)]">{note}</span>}
+      </dd>
     </div>
   );
 }
 
-function PriorityBar({ label, count, total, color }) {
-  const pct = total > 0 ? (count / total) * 100 : 0;
+function Breakdown({ title, counts, total }) {
+  const entries = Object.entries(counts ?? {});
   return (
-    <div className="flex items-center gap-3">
-      <span className="text-xs text-[var(--text-secondary)] w-16 capitalize">
-        {label}
-      </span>
-      <div className="flex-1 h-2 bg-[var(--bg-input)] rounded-full overflow-hidden">
-        <div
-          className="h-full rounded-full transition-all duration-700"
-          style={{ width: `${pct}%`, background: color }}
-        />
-      </div>
-      <span className="text-xs text-[var(--text-muted)] w-8 text-right">
-        {count}
-      </span>
-    </div>
+    <section className="glass-card min-w-0 p-4 sm:p-5">
+      <h3 className="font-semibold">{title}</h3>
+      {entries.length ? (
+        <dl className="mt-4 space-y-3">
+          {entries.map(([key, count]) => (
+            <div key={key}>
+              <div className="flex justify-between gap-2 text-sm">
+                <dt className="capitalize text-[var(--text-secondary)]">{key.replaceAll("_", " ")}</dt>
+                <dd className="tabular-nums">{count}</dd>
+              </div>
+              <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-[var(--bg-input)]" aria-hidden="true">
+                <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${total ? Math.min(100, (count / total) * 100) : 0}%` }} />
+              </div>
+            </div>
+          ))}
+        </dl>
+      ) : <p className="mt-3 text-sm text-[var(--text-muted)]">No ticket data in this breakdown.</p>}
+    </section>
   );
 }
 
 export default function DashboardPage() {
-  const [stats, setStats] = useState(null);
-  const [sessions, setSessions] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [statistics, setStatistics] = useState(initialPanel);
+  const [sessions, setSessions] = useState(initialPanel);
   const [refreshing, setRefreshing] = useState(false);
-  const [lastRefreshed, setLastRefreshed] = useState(null);
+  const activeRequest = useRef(null);
 
-  // Fetch dashboard statistics and active chat sessions for support agents
-  const fetchData = useCallback(async (isManual = false) => {
-    if (isManual) setRefreshing(true);
-    try {
-      // #review: Polling dashboard endpoints every 15s; integrating WebSocket push events for active session updates reduces server queries
-      const [statsRes, sessionsRes] = await Promise.all([
-        agentFetch(`${API_BASE}/api/v1/dashboard/stats`),
-        agentFetch(`${API_BASE}/api/v1/dashboard/sessions`),
-      ]);
-      if (!statsRes.ok || !sessionsRes.ok) {
-        throw new Error(`Dashboard API failed: stats=${statsRes.status}, sessions=${sessionsRes.status}`);
+  const refresh = useCallback(async (manual = false) => {
+    if (activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    if (manual) setRefreshing(true);
+
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
+    async function loadPanel(path, pick, setPanel) {
+      try {
+        const response = await agentFetch(`${API_BASE}/api/v1/dashboard/${path}`, { signal, cache: "no-store" });
+        if (!response.ok) throw new Error("Dashboard request failed.");
+        const data = pick(await response.json());
+        if (data === null) throw new Error("Dashboard returned an invalid response.");
+        if (!controller.signal.aborted) setPanel({ data, updatedAt: new Date(), failed: false });
+      } catch {
+        if (!controller.signal.aborted) setPanel((panel) => ({ ...panel, failed: true }));
       }
-      const statsData = await statsRes.json();
-      const sessionsData = await sessionsRes.json();
-      setStats(statsData);
-      setSessions(sessionsData.active_sessions || []);
-      setLastRefreshed(new Date());
-    } catch (err) {
-      console.error("Failed to fetch dashboard data:", err);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+    }
+
+    await Promise.all([
+      loadPanel("stats", (body) => Number.isFinite(body?.total_tickets) ? body : null, setStatistics),
+      loadPanel("sessions", (body) => Array.isArray(body?.active_sessions) ? body.active_sessions : null, setSessions),
+    ]);
+    if (activeRequest.current === controller) {
+      activeRequest.current = null;
+      if (manual) setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
-    (async () => {
-      await fetchData();
-    })();
-    // Periodic polling every 15 seconds
-    const interval = setInterval(() => fetchData(), 15000);
-    return () => clearInterval(interval);
-  }, [fetchData]);
+    const refreshVisible = () => { if (!document.hidden) void refresh(); };
+    refreshVisible();
+    const timer = window.setInterval(refreshVisible, 15000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+    };
+  }, [refresh]);
 
-  if (loading) {
-    return (
-      <div className="p-6 space-y-6 page-enter">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[...Array(4)].map((_, i) => <SkeletonCard key={i} />)}
-        </div>
-      </div>
-    );
-  }
-
-  const priorityColors = {
-    critical: "#ef4444",
-    high: "#f59e0b",
-    medium: "#3b82f6",
-    low: "#22c55e",
-  };
-
-  const typeColors = {
-    technical_issue: "#8b5cf6",
-    billing: "#f59e0b",
-    refund: "#ef4444",
-    cancellation: "#f97316",
-    inquiry: "#3b82f6",
-  };
+  const stats = statistics.data;
+  const orderedSessions = sessions.data?.slice().sort((first, second) =>
+    Number(Boolean(second.escalated)) - Number(Boolean(first.escalated))
+  );
 
   return (
-    <div className="p-6 space-y-6 page-enter">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+    <div className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6 lg:p-8">
+      <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold">Analytics Dashboard</h2>
-          <p className="text-sm text-[var(--text-muted)] mt-1">
-            Real-time overview of your customer support operations
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Support overview</h1>
+          <p className="mt-1 text-sm text-[var(--text-muted)]">Monitor active conversations and ticket workload.</p>
         </div>
-        <div className="flex items-center gap-3">
-          {lastRefreshed && (
-            <span className="text-[10px] text-[var(--text-muted)] font-mono">
-              Updated {lastRefreshed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-            </span>
-          )}
-          <button
-            onClick={() => fetchData(true)}
-            disabled={refreshing}
-            className="btn-secondary px-3 py-2 text-xs flex items-center gap-1.5"
-          >
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2}
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-            {refreshing ? "Refreshing…" : "Refresh"}
-          </button>
-        </div>
-      </div>
+        <button type="button" onClick={() => refresh(true)} disabled={refreshing}
+          className="btn-secondary px-4 py-2 text-sm disabled:opacity-50">
+          {refreshing ? "Refreshing…" : "Refresh"}
+        </button>
+      </header>
 
-      {/* Stat Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard
-          title="Total Tickets"
-          value={stats?.total_tickets}
-          icon="🎫"
-          color="#6366f1"
-        />
-        <StatCard
-          title="Open Tickets"
-          value={stats?.open_tickets}
-          icon="📬"
-          color="#3b82f6"
-          subtext={`${stats?.total_tickets ? Math.round((stats.open_tickets / stats.total_tickets) * 100) : 0}% of total`}
-        />
-        <StatCard
-          title="Escalated"
-          value={stats?.escalated_tickets}
-          icon="🚨"
-          color="#ef4444"
-        />
-        <StatCard
-          title="Avg Satisfaction"
-          value={stats?.avg_satisfaction ? `${stats.avg_satisfaction}/5` : "N/A"}
-          icon="⭐"
-          color="#f59e0b"
-        />
-      </div>
-
-      {/* Charts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Priority Distribution */}
-        <div className="glass-card p-6">
-          <h3 className="text-sm font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-4">
-            Tickets by Priority
-          </h3>
-          <div className="space-y-3">
-            {Object.entries(stats?.by_priority || {}).map(([label, count]) => (
-              <PriorityBar
-                key={label}
-                label={label}
-                count={count}
-                total={stats?.total_tickets || 1}
-                color={priorityColors[label] || "#6366f1"}
-              />
-            ))}
+      <section aria-labelledby="overview-sessions" className="glass-card min-w-0 space-y-4 p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 id="overview-sessions" className="text-lg font-semibold">Active conversations</h2>
+            <UpdatedAt date={sessions.updatedAt} />
           </div>
+          <Link href="/agent/sessions" className="btn-secondary px-3 py-2 text-sm">Open live sessions</Link>
         </div>
-
-        {/* Type Distribution */}
-        <div className="glass-card p-6">
-          <h3 className="text-sm font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-4">
-            Tickets by Type
-          </h3>
-          <div className="space-y-3">
-            {Object.entries(stats?.by_type || {}).map(([label, count]) => (
-              <PriorityBar
-                key={label}
-                label={label.replace("_", " ")}
-                count={count}
-                total={stats?.total_tickets || 1}
-                color={typeColors[label] || "#6366f1"}
-              />
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Status Distribution */}
-      <div className="glass-card p-6">
-        <h3 className="text-sm font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-4">
-          Tickets by Status
-        </h3>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          {Object.entries(stats?.by_status || {}).map(([status, count]) => (
-            <div
-              key={status}
-              className="bg-[var(--bg-input)] rounded-xl p-4 text-center hover:border-[var(--accent)]/30 border border-transparent transition-colors"
-            >
-              <p className="text-2xl font-bold text-[var(--text-primary)]">
-                {count}
-              </p>
-              <p className="text-xs text-[var(--text-muted)] mt-1 capitalize">
-                {status.replace("_", " ")}
-              </p>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Active Sessions */}
-      <div className="glass-card p-6">
-        <h3 className="text-sm font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-4">
-          Active Chat Sessions
-        </h3>
-        {sessions.length === 0 ? (
-          <EmptyState
-            icon="💬"
-            title="No active sessions"
-            description="Live chat sessions will appear here when customers connect."
-          />
-        ) : (
-          <div className="space-y-2">
-            {sessions.map((s) => (
-              <div
-                key={s.session_id}
-                className="flex items-center justify-between bg-[var(--bg-input)] rounded-xl px-4 py-3 hover:border-[var(--accent)]/20 border border-transparent transition-colors"
-              >
-                <div>
-                  <p className="text-sm font-medium text-[var(--text-primary)]">
-                    Session {s.session_id.slice(0, 8)}...
-                  </p>
-                  <p className="text-xs text-[var(--text-muted)] truncate max-w-[300px]">
-                    {s.last_message || "No messages yet"}
-                  </p>
+        <PanelNotice panel={sessions} label="active conversations" />
+        {orderedSessions === undefined && !sessions.failed && <p role="status" className="text-sm text-[var(--text-muted)]">Loading active conversations…</p>}
+        {orderedSessions?.length === 0 && !sessions.failed && <p className="text-sm text-[var(--text-muted)]">No active sessions.</p>}
+        {orderedSessions?.length > 0 && (
+          <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
+            {orderedSessions.map((session) => (
+              <li key={session.session_id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div className="min-w-0 flex-1 basis-48">
+                  <p className="break-words text-sm font-medium">{session.last_message || "No messages yet"}</p>
+                  <p className="mt-1 text-xs text-[var(--text-muted)]">Session {session.session_id.slice(0, 8)} · {session.message_count} messages</p>
                 </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-xs rounded-full bg-[var(--bg-card)] px-2 py-1 capitalize">
-                    {s.domain || "unrouted"}
-                  </span>
-                  {s.pending_approval && (
-                    <span className="text-xs rounded-full bg-amber-400/10 text-amber-400 px-2 py-1">
-                      Approval needed
-                    </span>
-                  )}
-                  {s.escalated && (
-                    <span className="text-xs rounded-full bg-red-400/10 text-red-400 px-2 py-1">
-                      Escalated
-                    </span>
-                  )}
-                  {s.guardian_action && (
-                    <span title={s.guardian_reason || ""} className="text-xs text-[var(--text-muted)] capitalize">
-                      {s.guardian_action.replaceAll("_", " ")}
-                    </span>
-                  )}
-                  <span className="text-xs text-[var(--text-muted)]">
-                    {s.message_count} msgs
-                  </span>
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {session.domain && <span className="badge capitalize">{session.domain.replaceAll("_", " ")}</span>}
+                  {session.pending_approval && <span className="badge badge-pending">Approval needed</span>}
+                  {session.escalated && <span className="badge badge-escalated">Escalated</span>}
+                  {session.guardian_action && <span title={session.guardian_reason || undefined} className="capitalize text-[var(--text-muted)]">{session.guardian_action.replaceAll("_", " ")}</span>}
+                  <span className="text-[var(--text-secondary)]">{session.mode === "human" ? "Support team" : "AI assistant"}</span>
                 </div>
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
-      </div>
+      </section>
+
+      <section aria-labelledby="overview-tickets" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 id="overview-tickets" className="text-lg font-semibold">Ticket workload</h2>
+            <UpdatedAt date={statistics.updatedAt} />
+          </div>
+          <Link href="/agent/tickets" className="btn-secondary px-3 py-2 text-sm">Open tickets</Link>
+        </div>
+        <PanelNotice panel={statistics} label="ticket statistics" />
+        {!stats && !statistics.failed && (
+          <>
+            <p role="status" className="sr-only">Loading ticket statistics</p>
+            <div aria-hidden="true" className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+              {[0, 1, 2, 3].map((card) => <SkeletonCard key={card} />)}
+            </div>
+          </>
+        )}
+        {stats && (
+          <>
+            <dl className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+              <StatCard title="Total tickets" value={stats.total_tickets} />
+              <StatCard title="Open tickets" value={stats.open_tickets}
+                note={stats.total_tickets > 0 && Number.isFinite(stats.open_tickets) ? `${Math.round((stats.open_tickets / stats.total_tickets) * 100)}% of total` : null} />
+              <StatCard title="Escalated" value={stats.escalated_tickets} />
+              <StatCard title="Avg. satisfaction" value={stats.avg_satisfaction ? `${stats.avg_satisfaction}/5` : "—"} />
+            </dl>
+            <div className="grid gap-4 xl:grid-cols-3">
+              <Breakdown title="By priority" counts={stats.by_priority} total={stats.total_tickets} />
+              <Breakdown title="By type" counts={stats.by_type} total={stats.total_tickets} />
+              <Breakdown title="By status" counts={stats.by_status} total={stats.total_tickets} />
+            </div>
+          </>
+        )}
+      </section>
     </div>
   );
 }

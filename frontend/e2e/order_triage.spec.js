@@ -693,9 +693,9 @@ test("Mira's specialist request is restored and only a real takeover announces t
   });
   await staff.goto("/agent/sessions");
   await staff.getByRole("button", { name: new RegExp(handoff.session_id.slice(0, 8)) }).click();
-  await expect(staff.getByText("AI Assistant Active")).toBeVisible();
+  await expect(staff.getByText("AI assistant is replying")).toBeVisible();
   await expect(connection).not.toContainText("joined the chat");
-  await staff.getByRole("button", { name: "Take Over / Pause AI" }).click();
+  await staff.getByRole("button", { name: "Take over chat" }).click();
   await expect(connection).toHaveText("Priya joined the chat");
   await expect(queued).toBeVisible();
   await expect(help).not.toContainText(/NEEDS_REVIEW|FLAGGED|risk_score|verification_status/);
@@ -706,7 +706,8 @@ test("Mira's specialist request is restored and only a real takeover announces t
   await expectReceiptCount(page.request, uploadUrl.match(photoEndpoint)[1], 1);
   await page.getByRole("button", { name: "End Chat" }).click();
   await expect(queued).toHaveCount(0);
-  await expect(connection).not.toContainText("Priya");
+  await expect(page.getByRole("heading", { name: "Sign in for support" })).toBeVisible();
+  await expect(connection).toHaveCount(0);
 });
 
 test("a verified D07 receipt shows completion with no specialist request", async ({ page }) => {

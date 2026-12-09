@@ -1,203 +1,148 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { SkeletonCard } from "../../components/LoadingSkeleton";
+import { useEffect, useState } from "react";
 import { DynamicModelSettings } from "../../components/DynamicModelSettings";
-import { useToast } from "../../components/Toast";
-import { API_BASE } from "../../lib/api";
 import { adminFetch } from "../../lib/agent-auth";
+import { API_BASE } from "../../lib/api";
 
-function ConfigRow({ label, description, value, valueColor, badge }) {
+function ConfigRow({ label, value, description }) {
   return (
-    <div className="flex items-center justify-between py-3 border-b border-[var(--border)]/50 last:border-b-0">
-      <div className="pr-4">
-        <p className="font-medium text-sm">{label}</p>
-        {description && <p className="text-xs text-[var(--text-muted)] mt-0.5">{description}</p>}
-      </div>
-      {badge ? (
-        <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-          badge === "enabled" || badge === "configured"
-            ? "bg-emerald-500/20 text-emerald-400"
-            : badge === "disabled" || badge === "not configured"
-            ? "bg-gray-500/20 text-gray-400"
-            : "bg-amber-500/20 text-amber-400"
-        }`}>
-          {badge.toUpperCase()}
-        </span>
-      ) : (
-        <span className={`font-mono text-xs bg-[var(--bg-input)] px-3 py-1.5 rounded border border-[var(--border)] ${valueColor || ""}`}>
-          {value || "—"}
-        </span>
-      )}
+    <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-3">
+      <dt className="text-sm font-medium">
+        {label}
+        {description && <span className="mt-0.5 block text-xs font-normal text-[var(--text-muted)]">{description}</span>}
+      </dt>
+      <dd className="min-w-0 text-sm text-[var(--text-secondary)] [overflow-wrap:anywhere]">{value ?? "—"}</dd>
     </div>
   );
 }
 
-export default function SettingsPage() {
-  const [info, setInfo] = useState(null);
-  const [metrics, setMetrics] = useState(null);
-  const [loading, setLoading] = useState(true);
+function SettingsSection({ title, children }) {
+  return (
+    <section className="glass-card min-w-0 space-y-2 p-4 sm:p-5">
+      <h2 className="text-base font-semibold">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function SectionFailure({ message, onRetry }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 py-2">
+      <p role="alert" className="text-sm text-red-300">{message}</p>
+      <button type="button" onClick={onRetry} className="btn-secondary min-h-10 px-3 text-sm">Retry</button>
+    </div>
+  );
+}
+
+const emptyResult = { data: null, failed: false };
+
+function useSettingsData(path) {
+  const [result, setResult] = useState(emptyResult);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    const fetchData = async () => {
+    const controller = new AbortController();
+    async function load() {
       try {
-        const [infoRes, metricsRes] = await Promise.all([
-          adminFetch(`${API_BASE}/api/v1/admin/system-info`),
-          adminFetch(`${API_BASE}/api/v1/admin/metrics`).catch(() => null),
-        ]);
-        if (!infoRes.ok) throw new Error(`System info request failed (${infoRes.status})`);
-        setInfo(await infoRes.json());
-        if (metricsRes?.ok) setMetrics(await metricsRes.json());
-      } catch (err) {
-        console.error("Failed to fetch system info:", err);
-      } finally {
-        setLoading(false);
+        const response = await adminFetch(`${API_BASE}/api/v1/admin/${path}`, {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (!response.ok) throw new Error("Request failed");
+        const data = await response.json();
+        if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid response");
+        if (!controller.signal.aborted) setResult({ data, failed: false });
+      } catch {
+        if (!controller.signal.aborted) setResult({ data: null, failed: true });
       }
-    };
-    fetchData();
-  }, []);
+    }
 
-  if (loading) {
-    return (
-      <div className="p-8 max-w-4xl mx-auto space-y-6 page-enter">
-        {[...Array(4)].map((_, i) => <SkeletonCard key={i} />)}
-      </div>
-    );
+    void load();
+    return () => controller.abort();
+  }, [attempt, path]);
+
+  function retry() {
+    setResult(emptyResult);
+    setAttempt((previous) => previous + 1);
   }
 
+  return { ...result, retry };
+}
+
+function enabled(value) {
+  if (value === true || value === "true") return "Enabled";
+  if (value === false || value === "false") return "Disabled";
+  return null;
+}
+
+function numberDisplay(value, unit = "") {
+  return typeof value === "number" ? `${value.toLocaleString()}${unit}` : null;
+}
+
+export default function SettingsPage() {
+  const system = useSettingsData("system-info");
+  const runtime = useSettingsData("metrics");
+  const info = system.data;
+  const metrics = runtime.data;
+
   return (
-    <div className="p-8 max-w-4xl mx-auto page-enter">
-      <div className="mb-8">
-        <h1 className="text-2xl font-bold">System Settings</h1>
-        <p className="text-[var(--text-muted)] mt-1">
-          View environment configuration and system parameters
-        </p>
-      </div>
+    <div className="mx-auto max-w-4xl space-y-5 px-4 py-5 sm:px-6 lg:px-8">
+      <header>
+        <h1 className="text-2xl font-semibold tracking-tight">System Settings</h1>
+        <p className="mt-1 text-sm text-[var(--text-secondary)]">Manage the model and review the current environment.</p>
+      </header>
 
-      <div className="space-y-6">
+      <DynamicModelSettings />
 
-        {/* App Info */}
-        <div className="glass-card p-6">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-4">Application</h2>
-          <div className="grid grid-cols-2 gap-4">
-            <div className="bg-[var(--bg-input)] p-4 rounded-lg border border-[var(--border)]">
-              <p className="text-xs text-[var(--text-muted)] mb-1">Version</p>
-              <p className="font-mono text-lg font-bold text-[var(--accent)]">{info?.app_version}</p>
-            </div>
-            <div className="bg-[var(--bg-input)] p-4 rounded-lg border border-[var(--border)]">
-              <p className="text-xs text-[var(--text-muted)] mb-1">Python</p>
-              <p className="font-mono text-lg font-bold">{info?.python_version}</p>
-            </div>
-            <div className="bg-[var(--bg-input)] p-4 rounded-lg border border-[var(--border)] col-span-2">
-              <p className="text-xs text-[var(--text-muted)] mb-1">Platform</p>
-              <p className="font-mono text-sm truncate">{info?.platform}</p>
-            </div>
-          </div>
-        </div>
+      <SettingsSection title="Application">
+        {system.failed ? (
+          <SectionFailure message="Could not load the system configuration." onRetry={system.retry} />
+        ) : info ? (
+          <dl className="divide-y divide-[var(--border)]">
+            <ConfigRow label="App version" value={info.app_version} />
+            <ConfigRow label="Python version" value={info.python_version} />
+            <ConfigRow label="Platform" value={info.platform} />
+            <ConfigRow label="API server" value={info.api_host && info.api_port != null ? `${info.api_host}:${info.api_port}` : null} />
+          </dl>
+        ) : <p role="status" className="text-sm text-[var(--text-muted)]">Loading system configuration…</p>}
+      </SettingsSection>
 
-        {/* LLM Config (Dynamic) */}
-        <DynamicModelSettings />
+      {info && (
+        <>
+          <SettingsSection title="Logging and tracing">
+            <dl className="divide-y divide-[var(--border)]">
+              <ConfigRow label="Log level" value={info.log_level} />
+              <ConfigRow label="Debug mode" value={enabled(info.debug_mode)} />
+              <ConfigRow label="LangSmith tracing" value={enabled(info.langsmith_tracing)} />
+              <ConfigRow label="LangSmith project" value={info.langsmith_project || null} />
+            </dl>
+          </SettingsSection>
 
-        {/* Logging & Debug */}
-        <div className="glass-card p-6">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-4">
-            Logging & Debug
-          </h2>
-          <div className="space-y-0">
-            <ConfigRow
-              label="Log Level"
-              description="Controls verbosity of application logs"
-              value={info?.log_level}
-              valueColor={info?.log_level === "DEBUG" ? "text-gray-400" : info?.log_level === "WARNING" ? "text-amber-400" : "text-blue-400"}
-            />
-            <ConfigRow
-              label="Debug Mode"
-              description="Extra verbose output and development features"
-              badge={info?.debug_mode ? "enabled" : "disabled"}
-            />
-          </div>
-        </div>
+          <SettingsSection title="Integrations">
+            <dl className="divide-y divide-[var(--border)]">
+              <ConfigRow label="Supabase" value={info.supabase_url} description="Customers, tickets, and orders" />
+              {info.pinecone_index_name && <ConfigRow label="Pinecone index" value={info.pinecone_index_name} />}
+              <ConfigRow label="Email service" value={typeof info.email_configured === "boolean" ? (info.email_configured ? "Configured" : "Not configured") : null} />
+            </dl>
+          </SettingsSection>
+        </>
+      )}
 
-        {/* Observability Config */}
-        <div className="glass-card p-6">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-4">Observability</h2>
-          <div className="space-y-0">
-            <ConfigRow
-              label="LangSmith Tracing"
-              description="Export LangGraph traces to LangSmith dashboard"
-              badge={info?.langsmith_tracing === "true" ? "enabled" : "disabled"}
-            />
-            <ConfigRow
-              label="LangSmith Project"
-              value={info?.langsmith_project || "None"}
-            />
-          </div>
-        </div>
-
-        {/* Integrations */}
-        <div className="glass-card p-6">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-4">Integrations</h2>
-          <div className="space-y-0">
-            <ConfigRow
-              label="Supabase (PostgreSQL)"
-              description="Primary database for customers, tickets, and orders"
-              value={info?.supabase_url}
-              valueColor="text-emerald-400"
-            />
-            <ConfigRow
-              label="Pinecone (Vector Store)"
-              description="RAG knowledge base vector embeddings"
-              value={info?.pinecone_index_name || "knowledge-base"}
-            />
-            <ConfigRow
-              label="Email Service (Gmail)"
-              description="Customer & alert notifications"
-              badge={info?.email_configured ? "configured" : "not configured"}
-            />
-            <ConfigRow
-              label="API Server"
-              description="FastAPI host and port"
-              value={`${info?.api_host}:${info?.api_port}`}
-            />
-          </div>
-        </div>
-
-        {/* Runtime Metrics */}
-        {metrics && (
-          <div className="glass-card p-6">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-4">
-              Runtime Metrics (Since Boot)
-            </h2>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-              <div className="bg-[var(--bg-input)] p-4 rounded-lg text-center border border-[var(--border)]">
-                <p className="text-2xl font-bold text-[var(--accent)]">{metrics.llm?.total_calls || 0}</p>
-                <p className="text-[10px] text-[var(--text-muted)] mt-1 uppercase">LLM Calls</p>
-              </div>
-              <div className="bg-[var(--bg-input)] p-4 rounded-lg text-center border border-[var(--border)]">
-                <p className="text-2xl font-bold text-emerald-400">{metrics.llm?.avg_latency_ms || 0}ms</p>
-                <p className="text-[10px] text-[var(--text-muted)] mt-1 uppercase">Avg LLM Latency</p>
-              </div>
-              <div className="bg-[var(--bg-input)] p-4 rounded-lg text-center border border-[var(--border)]">
-                <p className="text-2xl font-bold text-amber-400">{metrics.tools?.total_calls || 0}</p>
-                <p className="text-[10px] text-[var(--text-muted)] mt-1 uppercase">Tool Calls</p>
-              </div>
-              <div className="bg-[var(--bg-input)] p-4 rounded-lg text-center border border-[var(--border)]">
-                <p className="text-2xl font-bold text-purple-400">{metrics.llm?.total_tokens_in || 0}</p>
-                <p className="text-[10px] text-[var(--text-muted)] mt-1 uppercase">Tokens In</p>
-              </div>
-              <div className="bg-[var(--bg-input)] p-4 rounded-lg text-center border border-[var(--border)]">
-                <p className="text-2xl font-bold text-blue-400">{metrics.llm?.total_tokens_out || 0}</p>
-                <p className="text-[10px] text-[var(--text-muted)] mt-1 uppercase">Tokens Out</p>
-              </div>
-              <div className="bg-[var(--bg-input)] p-4 rounded-lg text-center border border-[var(--border)]">
-                <p className="text-2xl font-bold text-red-400">{metrics.guardrails?.total_input_blocked || 0}</p>
-                <p className="text-[10px] text-[var(--text-muted)] mt-1 uppercase">Inputs Blocked</p>
-              </div>
-            </div>
-          </div>
-        )}
-
-      </div>
+      <SettingsSection title="Runtime metrics since startup">
+        {runtime.failed ? (
+          <SectionFailure message="Could not load runtime metrics." onRetry={runtime.retry} />
+        ) : metrics ? (
+          <dl className="divide-y divide-[var(--border)]">
+            <ConfigRow label="Model calls" value={numberDisplay(metrics.llm?.total_calls)} />
+            <ConfigRow label="Average model latency" value={metrics.llm?.total_calls > 0 ? numberDisplay(metrics.llm.avg_latency_ms, " ms") : null} />
+            <ConfigRow label="Tool calls" value={numberDisplay(metrics.tools?.total_calls)} />
+            <ConfigRow label="Input tokens" value={numberDisplay(metrics.llm?.total_tokens_in)} />
+            <ConfigRow label="Output tokens" value={numberDisplay(metrics.llm?.total_tokens_out)} />
+            <ConfigRow label="Inputs blocked" value={numberDisplay(metrics.guardrails?.total_input_blocked)} />
+          </dl>
+        ) : <p role="status" className="text-sm text-[var(--text-muted)]">Loading runtime metrics…</p>}
+      </SettingsSection>
     </div>
   );
 }
