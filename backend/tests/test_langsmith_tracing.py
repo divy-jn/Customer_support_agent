@@ -2,6 +2,7 @@ import asyncio
 import os
 from unittest.mock import Mock, patch
 
+import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -31,6 +32,59 @@ def test_dotenv_bootstrap_respects_process_aliases(tmp_path, monkeypatch):
         assert "SUPABASE_KEY" not in os.environ
     finally:
         os.environ.pop("LANGSMITH_TRACING", None)
+
+
+@pytest.mark.parametrize(
+    ("process_environment", "file_environment", "expected_hidden"),
+    [
+        (None, None, "true"),
+        (None, "development", "false"),
+        ("test", "production", "false"),
+        ("staging", "development", "true"),
+        (" Production ", "development", "true"),
+    ],
+)
+def test_trace_payload_defaults(
+    tmp_path, monkeypatch, process_environment, file_environment, expected_hidden
+):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        f"APP_ENVIRONMENT={file_environment}\n" if file_environment else "",
+        encoding="utf-8",
+    )
+    for key in (
+        "APP_ENVIRONMENT",
+        "LANGSMITH_HIDE_INPUTS",
+        "LANGSMITH_HIDE_OUTPUTS",
+        "LANGCHAIN_HIDE_INPUTS",
+        "LANGCHAIN_HIDE_OUTPUTS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    if process_environment:
+        monkeypatch.setenv("APP_ENVIRONMENT", process_environment)
+
+    _configure_tracing_environment(env_file)
+
+    assert os.environ["LANGSMITH_HIDE_INPUTS"] == expected_hidden
+    assert os.environ["LANGSMITH_HIDE_OUTPUTS"] == expected_hidden
+
+
+def test_trace_payload_flags_override_defaults(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "LANGSMITH_HIDE_INPUTS=true\nLANGSMITH_HIDE_OUTPUTS=false\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("APP_ENVIRONMENT", "production")
+    monkeypatch.delenv("LANGSMITH_HIDE_INPUTS", raising=False)
+    monkeypatch.delenv("LANGSMITH_HIDE_OUTPUTS", raising=False)
+    monkeypatch.delenv("LANGCHAIN_HIDE_OUTPUTS", raising=False)
+    monkeypatch.setenv("LANGCHAIN_HIDE_INPUTS", "false")
+
+    _configure_tracing_environment(env_file)
+
+    assert "LANGSMITH_HIDE_INPUTS" not in os.environ
+    assert os.environ["LANGCHAIN_HIDE_INPUTS"] == "false"
+    assert os.environ["LANGSMITH_HIDE_OUTPUTS"] == "false"
 
 
 async def test_bedrock_and_legacy_planner_trace_under_one_turn(monkeypatch):
