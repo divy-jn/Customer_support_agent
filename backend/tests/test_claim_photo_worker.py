@@ -110,12 +110,12 @@ def fake_vision_service():
 
 
 @contextmanager
-def _start_worker(dsn, provider, tmp_path, name, *, retry_seconds=2):
+def _start_worker(dsn, provider, tmp_path, name, *, retry_seconds=2, detector="local"):
     log_path = tmp_path / f"{name}.log"
     env = {
         **os.environ,
         "DATABASE_URL": dsn,
-        "CLAIM_AUTHENTICITY_PROVIDER": "local",
+        "CLAIM_AUTHENTICITY_PROVIDER": detector,
         "CLAIM_PHOTO_VISION_MODEL_ID": "fake-vision",
         "CLAIM_PHOTO_WORKER_POLL_SECONDS": "0.05",
         "CLAIM_PHOTO_WORKER_RETRY_SECONDS": str(retry_seconds),
@@ -263,6 +263,8 @@ def test_seeded_d07_committed_before_startup_is_reviewed_and_restart_preserves_r
         assert rebuild_main(["--add-claim-photo-processing"]) == 0
         assert rebuild_main(["--add-claim-photo-routing"]) == 0
         assert rebuild_main(["--add-claim-photo-routing"]) == 0
+        # The standalone worker also runs credit issuance and checks its schema at startup.
+        assert rebuild_main(["--add-claim-resolution-offers"]) == 0
         assert run_seed(verify=True) == seed
         assert _progress(claim, receipt) == "received"
         assert not _handoffs(dsn, claim)
@@ -584,3 +586,45 @@ def test_ambiguous_open_tickets_get_separate_claim_linked_handoff(test_postgres_
     assert _progress(claim, receipt) == "review_complete"
     assert _handoffs(dsn, claim) == handoffs
     assert routing.run_batch(dsn, identity, batch_size=8) == (0, 0)
+
+
+def test_dinov3_worker_from_upload_to_private_report(
+    test_postgres_dsn, claims, fake_vision_service, tmp_path, monkeypatch,
+):
+    if not settings.claim_dinov3_model_path:
+        pytest.skip("Set CLAIM_DINOV3_MODEL_PATH for real inference.")
+    dsn = test_postgres_dsn
+    monkeypatch.setattr(settings, "claim_authenticity_provider", "dinov3")
+    claim = claims[0]
+    order = _claim_link(dsn, claim)["order_id"]
+    fake_vision_service.outcomes[order] = "flagged"
+    photos = [_image("JPEG", size=(520, 410)), _image("PNG", size=(240, 200), color="blue")]
+    dataset = os.environ.get("TEST_CLAIM_PHOTO_DATASET")
+    if dataset:
+        import csv
+        from itertools import islice
+
+        manifest = Path(__file__).resolve().parents[1] / "benchmarks" / "detectra_v3_claims.csv"
+        with manifest.open(encoding="utf8") as stream:
+            photos = [(Path(dataset) / row["label"] / row["dataset_path"]).read_bytes()
+                      for row in islice(csv.DictReader(stream), 3)] + photos[1:]
+    receipt = _post(claim, *photos)["receipt_id"]
+    with _start_worker(dsn, fake_vision_service, tmp_path, "dino", detector="dinov3") as worker:
+        _wait_for_route(dsn, claim, receipt, worker)
+    handoff, = _handoffs(dsn, claim)
+    report = _staff_report(handoff["ticket_id"], receipt)
+    findings = [photo["authenticity_findings"] for photo in report["photos"]]
+    assert len(findings) == len(photos)
+    for finding in findings:
+        assert finding["ai_generation"]["detector"] == "dinov3_metadata"
+        assert 1 <= finding["ai_generation"]["generation_score"] <= 10
+    for finding in findings[:-1]:
+        assert 1 <= finding["digital_editing"]["native_patch_score"] <= 10
+    assert "native_patch_score" not in findings[-1]["digital_editing"]
+    if dataset:
+        assert [f["ai_generation"]["generation_score"] for f in findings[:-1]] == [1.5, 10.0, 7.1]
+        assert [f["digital_editing"]["native_patch_score"] for f in findings[:-1]] == [1.8, 9.7, 9.3]
+    assert report["verification_status"] == "FLAGGED"
+    assert _progress_response(claim, receipt)["specialist_review_requested"]
+    assert TestClient(app).get(_status_path(claim, receipt), headers=_auth(claims[1][0])).status_code == 404
+    assert len(fake_vision_service.calls(order)) == 1

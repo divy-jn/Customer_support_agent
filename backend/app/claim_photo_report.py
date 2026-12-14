@@ -12,7 +12,7 @@ from PIL import Image
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, Field, ValidationError
 
-from app.claim_photo_authenticity import DetectorIdentity, configured_detector
+from app.claim_photo_authenticity import DetectorIdentity, configured_detector_identity
 from app.claim_photo_export import prepare_photo_jpeg
 from app.claim_photos import MAX_FILES
 from app.claim_photo_verification import ANALYSIS_VERSION as FINGERPRINT_VERSION
@@ -417,7 +417,7 @@ def get_claim_photo_report(
         linked = _linked_receipt(cur, ticket_id, str(receipt_id))
         if linked is None:
             raise HTTPException(404, "No photo receipt is linked to this ticket.")
-        return build_receipt_report(cur, receipt_id, *linked, configured_detector().identity)
+        return build_receipt_report(cur, receipt_id, *linked, configured_detector_identity())
 
 
 def build_receipt_report(

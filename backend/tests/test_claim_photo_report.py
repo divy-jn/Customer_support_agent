@@ -373,3 +373,23 @@ def test_staff_session_ticket_lookup_uses_durable_link(test_postgres_dsn, claims
     result = client.get(path, headers=_auth(1, "agent"))
     assert result.status_code == 200 and result.json() == {"ticket_id": ticket}
     assert result.headers["Cache-Control"] == "private, no-store"
+
+
+def test_generation_score_is_staff_evidence_only(test_postgres_dsn, claims, monkeypatch):
+    from app.claim_dinov3 import DinoV3Detector
+
+    dsn = test_postgres_dsn
+    ticket, receipt = _receipt(dsn, claims[0], _image_data())
+    _run_checks(dsn)
+    baseline = _staff_report(ticket, receipt)
+    monkeypatch.setattr(settings, "claim_authenticity_provider", "dinov3")
+    monkeypatch.setattr(DinoV3Detector, "__init__", lambda self, path: None)
+    monkeypatch.setattr(DinoV3Detector, "predict", lambda self, jpeg: 0.99)
+    detector = authenticity.configured_detector()
+    assert authenticity.run_batch(dsn, detector) == authenticity.BatchResult(1, 0)
+    assert authenticity.run_batch(dsn, detector) == authenticity.BatchResult(0, 0)
+    report = _staff_report(ticket, receipt)
+    assert report["photos"][0]["authenticity_findings"]["ai_generation"]["generation_score"] == 9.9
+    for key in ("risk_score", "verification_status", "flags"):
+        assert report[key] == baseline[key]
+    assert _persisted(dsn, receipt)["report"] == report

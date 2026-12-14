@@ -107,7 +107,22 @@ function PhotoDetails({ photo, position, receiptPath, report }) {
           )}
           {Object.entries(photo?.authenticity_findings ?? {}).map(([kind, finding]) => (
             <div key={kind}>
-              <p className="font-medium">{detectorLabels[kind]} · {finding.confidence} confidence</p>
+              <p className="font-medium">
+                {detectorLabels[kind]}{finding.detector === "dinov3_metadata" ? " metadata" : ""}
+                {" \u00b7 "}{finding.confidence} confidence
+              </p>
+              {kind === "ai_generation" && Number.isFinite(finding.generation_score) && (
+                <p className="tabular-nums text-[var(--text-primary)]">
+                  DINOv3 generation score <strong>{finding.generation_score.toFixed(1)} / 10</strong>
+                  {" · "}Higher scores suggest generated pixels. This cannot verify a photo or rule out edits.
+                </p>
+              )}
+              {kind === "digital_editing" && Number.isFinite(finding.native_patch_score) && (
+                <p>
+                  Original photo patch score <strong>{finding.native_patch_score.toFixed(1)} / 10</strong>
+                  {" · "}Higher scores suggest AI-generated detail in sampled areas. This cannot prove an edit.
+                </p>
+              )}
               <p>{finding.signal}</p>
               <p>{finding.limitations}</p>
             </div>

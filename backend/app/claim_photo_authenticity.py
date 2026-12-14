@@ -94,11 +94,12 @@ class DetectorInput:
     software_tags: dict[str, str] | None = None
     jpeg: bytes | None = None
     request_deadline: float | None = None
+    local_original: bytes | None = None
 
 
 class Detector(Protocol):
     identity: DetectorIdentity
-    input_kind: Literal["software_tags", "jpeg"]
+    input_kind: Literal["software_tags", "jpeg", "pixels_and_tags"]
 
     def detect(self, image: DetectorInput) -> DetectorReport: ...
 
@@ -120,6 +121,9 @@ def _metadata_finding(
         status="inconclusive", signal=f"No recognized {tool_kind} name in the stored software tags.",
         confidence="unknown", limitations=LOCAL_METADATA_LIMITATION,
     )
+
+
+DINOV3_ID = DetectorIdentity(detector="dinov3_metadata", version="2.428d99a")
 
 
 class LocalMetadataDetector:
@@ -154,7 +158,7 @@ class ExternalHttpDetector:
         if (not endpoint.host or endpoint.userinfo or endpoint.fragment or
                 (endpoint.scheme != "https" and not loopback_http)):
             raise ValueError("Use an HTTPS detector endpoint or a loopback HTTP endpoint.")
-        if identity.detector == LocalMetadataDetector.identity.detector:
+        if identity.detector in {LocalMetadataDetector.identity.detector, DINOV3_ID.detector}:
             raise ValueError("The external detector must have a separate name.")
         self.identity = identity
         self._endpoint = endpoint
@@ -203,6 +207,8 @@ def _verify_identity(report: DetectorReport, expected: DetectorIdentity) -> None
 def configured_detector_identity() -> DetectorIdentity:
     if settings.claim_authenticity_provider == "local":
         return LocalMetadataDetector.identity
+    if settings.claim_authenticity_provider == "dinov3":
+        return DINOV3_ID
     if settings.claim_authenticity_provider != "external":
         raise ValueError("Unknown authenticity detector provider.")
     return DetectorIdentity(detector=settings.claim_authenticity_external_name,
@@ -213,6 +219,10 @@ def configured_detector() -> Detector:
     identity = configured_detector_identity()
     if settings.claim_authenticity_provider == "local":
         return LocalMetadataDetector()
+    if settings.claim_authenticity_provider == "dinov3":
+        from app.claim_dinov3 import DinoV3Detector
+
+        return DinoV3Detector(settings.claim_dinov3_model_path)
     return ExternalHttpDetector(
         identity,
         settings.claim_authenticity_external_url,
@@ -281,7 +291,7 @@ def run_batch(
     if not 1 <= batch_size <= MAX_BATCH_SIZE:
         raise ValueError(f"batch_size must be between 1 and {MAX_BATCH_SIZE}")
     identity = detector.identity
-    needs_jpeg = detector.input_kind == "jpeg"
+    jpeg_only = detector.input_kind == "jpeg"
     completed = failed = 0
     with closing(psycopg2.connect(dsn, connect_timeout=5)) as conn:
         with conn, conn.cursor() as cur:
@@ -300,7 +310,7 @@ def run_batch(
                      ))
                    ORDER BY work.attempted_at NULLS FIRST, receipt.received_at, receipt.id, photo.position
                    LIMIT %s""",
-                (identity.detector, identity.version, retry_delay, needs_jpeg and not require_fingerprints,
+                (identity.detector, identity.version, retry_delay, jpeg_only and not require_fingerprints,
                  FINGERPRINT_VERSION, batch_size),
             )
             keys = [key for (key,) in cur.fetchall()]
@@ -314,11 +324,17 @@ def run_batch(
                     continue
             try:
                 with conn, conn.cursor() as cur:
-                    (value,) = _read_input(cur, key, needs_jpeg)
-                if needs_jpeg:
-                    image = DetectorInput(jpeg=prepare_photo_jpeg(bytes(value)), request_deadline=request_deadline)
-                else:
-                    image = DetectorInput(software_tags=value)
+                    tags = original = None
+                    if not jpeg_only:
+                        (tags,) = _read_input(cur, key, False)
+                    if detector.input_kind in {"jpeg", "pixels_and_tags"}:
+                        (original,) = _read_input(cur, key, True)
+                image = DetectorInput(
+                    software_tags=tags,
+                    jpeg=prepare_photo_jpeg(bytes(original)) if original is not None else None,
+                    request_deadline=request_deadline,
+                    local_original=bytes(original) if detector.input_kind == "pixels_and_tags" else None,
+                )
                 report = detector.detect(image)
                 _verify_identity(report, identity)
             except Exception as exc:

@@ -1,0 +1,23 @@
+# Apply after docker-compose.prod.yml. Build the base backend image first.
+services:
+  backend:
+    environment:
+      CLAIM_AUTHENTICITY_PROVIDER: dinov3
+  claim-photo-worker:
+    image: intellisupport-photo:dinov3
+    build:
+      context: ./backend
+      dockerfile_inline: |
+        FROM intellisupport-backend:prod
+        COPY requirements-dinov3.txt .
+        RUN pip install --no-cache-dir -r requirements-dinov3.txt
+    environment:
+      CLAIM_AUTHENTICITY_PROVIDER: dinov3
+      CLAIM_DINOV3_MODEL_PATH: /models/dinov3.onnx
+    volumes:
+      - type: bind
+        source: ${DINOV3_HOST_PATH:?set DINOV3_HOST_PATH to the verified ONNX file}
+        target: /models/dinov3.onnx
+        read_only: true
+        bind:
+          create_host_path: false

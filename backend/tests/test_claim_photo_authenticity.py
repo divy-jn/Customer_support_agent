@@ -378,3 +378,58 @@ def test_additive_migration_processes_existing_fingerprints(monkeypatch):
             cur.execute("DELETE FROM public.conversations WHERE id = "
                         "(SELECT conversation_id FROM public.order_triage_claims WHERE id = %s)", (claim[1],))
             cur.execute("DROP TABLE IF EXISTS public.claim_photo_authenticity_checks")
+
+
+def test_dinov3_rejects_unverified_weights(tmp_path):
+    from app.claim_dinov3 import DinoV3Detector
+
+    model = tmp_path / "model.onnx"
+    model.write_bytes(b"wrong model")
+    with pytest.raises(ValueError, match="checksum"):
+        DinoV3Detector(str(model))
+
+
+@pytest.mark.parametrize("logit, expected", [(-1000, 0), (-0.132, 0.5), (1000, 1)])
+def test_dinov3_logit_bounds(logit, expected):
+    from app.claim_dinov3 import generation_strength
+
+    assert generation_strength(logit) == expected
+    with pytest.raises(ValueError):
+        generation_strength(float("nan"))
+
+
+def test_dinov3_real_model_preserves_editor_tags():
+    from app.claim_dinov3 import DinoV3Detector
+
+    if not settings.claim_dinov3_model_path:
+        pytest.skip("Set CLAIM_DINOV3_MODEL_PATH to exercise the optional model.")
+    detector = DinoV3Detector(settings.claim_dinov3_model_path)
+    photo = check.DetectorInput(
+        jpeg=check.prepare_photo_jpeg(_image_data()),
+        software_tags={"exif_software": "Adobe Photoshop"},
+    )
+    result = detector.detect(photo)
+    assert 1 <= result.generation_score <= 10
+    assert result.digital_editing.status == "signal_observed"
+    assert result.ai_generation.status == "inconclusive"
+
+
+@pytest.mark.parametrize("size,count", [((256, 256), 1), ((384, 384), 5),
+                                         ((501, 387), 6), ((3, 4097), 3)])
+def test_dinov3_view_dimensions(size, count):
+    from PIL import Image
+    from app.claim_dinov3 import _views
+
+    views = list(_views(Image.new("RGB", size)))
+    assert [v.size for v in views] == [(256, 256)] * count
+
+
+def test_native_patch_does_not_score_hidden_colours():
+    from PIL import Image
+    from app.claim_dinov3 import _visible_pixels
+
+    patch = Image.new("RGBA", (2, 1), (255, 0, 0, 0))
+    patch.putpixel((1, 0), (0, 0, 255, 255))
+    visible = _visible_pixels(patch)
+    assert visible.getpixel((0, 0)) == (255, 255, 255)
+    assert visible.getpixel((1, 0)) == (0, 0, 255)

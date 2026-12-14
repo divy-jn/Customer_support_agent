@@ -27,7 +27,8 @@ class Settings(BaseSettings):
     # --- Claim evidence ---
     claim_photo_max_attempts: int = Field(default=3, gt=0, alias="CLAIM_PHOTO_MAX_ATTEMPTS")
 
-    claim_authenticity_provider: Literal["local", "external"] = Field(
+    claim_dinov3_model_path: str = Field(default="", alias="CLAIM_DINOV3_MODEL_PATH")
+    claim_authenticity_provider: Literal["local", "external", "dinov3"] = Field(
         default="local", alias="CLAIM_AUTHENTICITY_PROVIDER",
     )
     claim_authenticity_external_url: str = Field(default="", alias="CLAIM_AUTHENTICITY_EXTERNAL_URL", repr=False)
