@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from fastapi import WebSocket, WebSocketDisconnect, status
 
 from app.config import settings
+from app.chat_tracing import chat_tracing
 from app.websocket.connection import manager
 from app.agents.graph import customer_support_graph, AgentState
 from app.agents.domain_graph import domain_support_graph
@@ -1057,10 +1058,11 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                             "guardian_reason": pending_handoff["escalation_reason"],
                         }
                     else:
-                        result = await asyncio.wait_for(
-                            active_graph.ainvoke(initial_state),
-                            timeout=timeout_secs,
-                        )
+                        with chat_tracing():
+                            result = await asyncio.wait_for(
+                                active_graph.ainvoke(initial_state),
+                                timeout=timeout_secs,
+                            )
                 except asyncio.TimeoutError:
                     logger.error(f"LangGraph timed out after {timeout_secs}s for session {session_id}")
                     emit_workflow_turn({

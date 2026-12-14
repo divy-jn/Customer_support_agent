@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.routing import Route
 
+from app import CHAT_TRACE_MODES
 from app.config import settings
 from app.claim_refund_reconciliation import refund_reconciliation_worker
 from app.mcp.http_server import StaffMCP, mcp_http
@@ -123,11 +124,15 @@ def _log_tracing_status() -> None:
     except ValueError:
         origin = "invalid"
     logger.info(
-        "LangSmith tracing %s project=%s endpoint=%s api_key_set=%s",
+        "LangSmith tracing %s project=%s endpoint=%s api_key_set=%s "
+        "git_sha=%s chat_inputs=%s chat_outputs=%s",
         "enabled" if langsmith_utils.tracing_is_enabled() else "disabled",
         langsmith_utils.get_tracer_project(),
         origin,
         bool(langsmith_utils.get_env_var("API_KEY")),
+        os.getenv("BUILD_GIT_SHA", "unknown"),
+        CHAT_TRACE_MODES["inputs"],
+        CHAT_TRACE_MODES["outputs"],
     )
 
 

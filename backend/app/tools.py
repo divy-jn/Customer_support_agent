@@ -1035,6 +1035,9 @@ def check_supabase_health() -> dict:
 
 def get_system_info() -> dict:
     """Get system information for the admin dashboard."""
+    from langsmith import utils as langsmith_utils
+
+    from app import CHAT_TRACE_MODES
     from app.llm_factory import resolve_model
 
     return {
@@ -1047,8 +1050,10 @@ def get_system_info() -> dict:
         "vertex_project_id": settings.vertex_project_id,
         "vertex_location": settings.vertex_location,
         "supabase_url": settings.supabase_url,
-        "langsmith_tracing": os.environ.get("LANGCHAIN_TRACING_V2", "false"),
-        "langsmith_project": os.environ.get("LANGCHAIN_PROJECT", ""),
+        "langsmith_tracing": str(langsmith_utils.tracing_is_enabled()).lower(),
+        "langsmith_project": langsmith_utils.get_tracer_project(),
+        "langsmith_chat_inputs": CHAT_TRACE_MODES["inputs"],
+        "langsmith_chat_outputs": CHAT_TRACE_MODES["outputs"],
         "api_host": settings.api_host,
         "api_port": settings.api_port,
         "email_configured": os.path.exists(os.path.join(os.path.dirname(__file__), "..", "credentials.json")),

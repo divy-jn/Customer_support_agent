@@ -6,7 +6,7 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 
-def _configure_tracing_environment(env_file: Path) -> None:
+def _configure_tracing_environment(env_file: Path) -> dict[str, str]:
     """Publish only tracing settings from the backend dotenv file to the SDK."""
     file_values = dotenv_values(env_file)
     for setting in (
@@ -23,11 +23,20 @@ def _configure_tracing_environment(env_file: Path) -> None:
     app_environment = os.environ.get(
         "APP_ENVIRONMENT", file_values.get("APP_ENVIRONMENT") or ""
     ).strip().lower()
-    # Show payloads by default only in explicitly configured development and test environments.
-    hide_payloads = "false" if app_environment in {"development", "test"} else "true"
-    for setting in ("HIDE_INPUTS", "HIDE_OUTPUTS"):
-        if f"LANGCHAIN_{setting}" not in os.environ:
-            os.environ.setdefault(f"LANGSMITH_{setting}", hide_payloads)
+    modes = {}
+    for side in ("inputs", "outputs"):
+        current = f"LANGSMITH_HIDE_{side.upper()}"
+        legacy = f"LANGCHAIN_HIDE_{side.upper()}"
+        override = os.environ.get(current) or os.environ.get(legacy)
+        if override:
+            mode = "full" if override.strip().lower() == "false" else "hidden"
+        else:
+            mode = "full" if app_environment in {"development", "test"} else "redacted"
+        modes[side] = mode
+        # Outside the chat graph, keep the SDK fail-closed for redacted traces.
+        key = legacy if legacy in os.environ and current not in os.environ else current
+        os.environ[key] = "false" if mode == "full" else "true"
+    return modes
 
 
-_configure_tracing_environment(Path(__file__).resolve().parents[1] / ".env")
+CHAT_TRACE_MODES = _configure_tracing_environment(Path(__file__).resolve().parents[1] / ".env")
