@@ -1,6 +1,7 @@
 "use client";
 
-import { getTestLogin } from "./lib/test-login.mjs";
+import { accounts } from "./lib/test-login.mjs";
+import RememberTestLogin from "./components/RememberTestLogin";
 import Link from "next/link";
 import { Suspense, useState, useRef, useEffect, useCallback, useSyncExternalStore } from "react";
 import ReactMarkdown from "react-markdown";
@@ -13,7 +14,7 @@ import PasswordResetNotice from "./components/PasswordResetNotice";
 import ThemeToggle from "./components/ThemeToggle";
 import { API_BASE, WS_BASE } from "./lib/api";
 import { closeTranscriptSocket, humanReplyFromEvent, mergeHumanReply, mergeTranscript } from "./lib/transcript.mjs";
-import { getPortalToken, signIn, signOutIfCurrent, subscribeToAuth } from "./lib/supabase-auth";
+import { getPortalToken, signInFromForm, signOutIfCurrent, subscribeToAuth } from "./lib/supabase-auth";
 
 const getCustomerToken = () => getPortalToken("customer");
 const getServerCustomerToken = () => null;
@@ -797,16 +798,13 @@ function CustomerSignIn({ notice }) {
     setIdentifying(true);
     try {
       const form = testLogin ? event.currentTarget.form : event.currentTarget;
-      const login = testLogin
-        ? await getTestLogin("customer", new FormData(form))
-        : { email: customerEmail, password: customerPassword };
-      if (!login.password) {
-        setCustomerEmail(login.email);
-        setSignInError("Choose the saved customer password or enter it, then sign in.");
+      const customer = await signInFromForm("customer", "customer", form, testLogin);
+      if (!customer) {
+        setCustomerEmail(accounts.customer);
+        setSignInError("Sign in once and select Remember this test login for one-click access.");
         form.elements.namedItem("password").focus();
         return;
       }
-      const customer = await signIn("customer", login.email, login.password);
       localStorage.removeItem(sessionKey(customer.id));
       if (readProfile(LEGACY_PROFILE_KEY, String(customer.id))) localStorage.removeItem(LEGACY_SESSION_KEY);
       localStorage.setItem(profileKey(customer.id), JSON.stringify(customer));
@@ -855,6 +853,7 @@ function CustomerSignIn({ notice }) {
               className="ui-input min-h-11 w-full text-base sm:text-sm"
             />
           </label>
+          <RememberTestLogin account="customer" email={customerEmail} busy={identifying} />
           {signInError && <p role="alert" className="text-sm text-[var(--status-danger-ink)]">{signInError}</p>}
           <button
             type="submit"

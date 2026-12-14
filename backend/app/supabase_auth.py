@@ -86,6 +86,10 @@ def exchange_supabase_token(
     if not token or len(token) > 8192:
         raise HTTPException(status_code=401, detail="A Supabase access token is required")
 
+    return verified_session(response, token, body.portal if body else None)
+
+
+def verified_session(response: Response, token: str, portal: str | None, *, expected_email=None) -> dict:
     user = verify_supabase_user(token)
     try:
         subject = str(UUID(user["id"]))
@@ -95,7 +99,8 @@ def exchange_supabase_token(
     if not isinstance(email, str) or not email or not user.get("email_confirmed_at"):
         raise HTTPException(status_code=401, detail="A verified Supabase email is required")
 
-    portal = body.portal if body else None
+    if expected_email and email.lower() != expected_email:
+        raise HTTPException(403, detail="Use the matching test account.")
     principal = None
     app_subject = subject
     try:

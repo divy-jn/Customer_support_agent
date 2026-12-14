@@ -39,3 +39,4 @@ Pillow==13.0.0
 tenacity>=9.0.0
 slowapi>=0.1.9
 redis>=5,<8
+cryptography>=42.0.0

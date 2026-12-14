@@ -1,5 +1,5 @@
 // Account names are public identifiers. Passwords stay with the browser's password manager.
-const accounts = {
+export const accounts = {
   customer: "customer@csa.divyjain.me",
   admin: "admin@csa.divyjain.me",
 };

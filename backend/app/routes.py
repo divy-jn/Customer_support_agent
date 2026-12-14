@@ -23,6 +23,7 @@ from app.claim_resolution_offer import router as claim_resolution_offer_router
 from app.claim_credit_issuance import router as claim_credit_issuance_router
 from app.claim_refund_reconciliation import add_staff_details
 from app.config import settings
+from app.remembered_login import router as test_account_router
 from app.supabase_auth import exchange_supabase_token
 
 # ──────────────────────────────────────────────
@@ -60,6 +61,7 @@ router.include_router(claim_photo_status_router)
 router.include_router(claim_resolution_offer_router)
 router.include_router(claim_credit_issuance_router)
 auth_router = APIRouter()
+auth_router.include_router(test_account_router)
 auth_router.add_api_route("/auth/supabase/exchange", exchange_supabase_token, methods=["POST"])
 
 # ──────────────────────────────────────────────

@@ -169,3 +169,51 @@ def test_history_directory_and_search_authorization(auth, monkeypatch, role, dir
     assert [call.args[0] for call in history.call_args_list] == [
         id_ for id_, status in [(17, own_history), (99, other_history)] if status == 200
     ]
+
+
+SAVED = "/api/auth/test-login/"
+BROWSER = {"sec-fetch-site": "same-origin", "X-Test-Login": "1"}
+
+
+@pytest.mark.parametrize("account", ["customer", "admin"])
+def test_remembered_login(auth, monkeypatch, account):
+    from app import remembered_login as saved
+
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-only")
+    email = saved.EMAILS[account]
+    auth.user["email"] = email
+    auth.rows["customers"].append({**CUSTOMER, "email": email, "supabase_user_id": auth.user["id"]})
+    auth.rows["staff_accounts"].append({
+        "supabase_user_id": auth.user["id"], "role": "admin", "display_name": "Support", "is_active": True,
+    })
+    endpoint = SAVED + account
+    post = Mock(side_effect=lambda *a, **kw: httpx.Response(
+        200, request=httpx.Request("POST", "https://example.test"),
+        json={"access_token": "fresh", "refresh_token": "rotated-test-secret"}))
+    monkeypatch.setattr(saved.httpx, "post", post)
+    assert auth.client.post(endpoint, json={}, headers=BROWSER).status_code == 401
+    assert auth.client.post(endpoint, json={"refresh_token": "fixture"}).status_code == 403
+    post.assert_not_called()
+    first = auth.client.post(endpoint, json={"refresh_token": "fixture"}, headers=BROWSER)
+    assert _payload(first)["role"] == account
+    cookie = first.headers["set-cookie"]
+    assert all(s in cookie.lower() for s in ("secure", "httponly", "samesite=strict", "path=/"))
+    assert "rotated-test-secret" not in cookie + first.text
+    value = first.cookies[saved._cookie(account)]
+    headers = {**BROWSER, "cookie": f"{saved._cookie(account)}={value}"}
+    resumed = auth.client.post(endpoint, json={}, headers=headers)
+    assert _payload(resumed)["role"] == account
+    assert post.call_args.kwargs["json"] == {"refresh_token": "rotated-test-secret"}
+    other = "customer" if account == "admin" else "admin"
+    wrong = {**BROWSER, "cookie": f"{saved._cookie(other)}={value}"}
+    assert auth.client.post(SAVED + other, json={}, headers=wrong).status_code == 401
+    expired = saved._cipher(account).encrypt_at_time(b"invalid", current_time=1).decode()
+    assert auth.client.post(endpoint, json={}, headers={
+        **BROWSER, "cookie": f"{saved._cookie(account)}={expired}"}).status_code == 401
+    if account == "admin":
+        auth.rows["staff_accounts"][0]["is_active"] = False
+        assert auth.client.post(endpoint, json={}, headers=headers).status_code == 403
+    auth.user["email"] = "other@example.test"
+    assert auth.client.post(endpoint, json={}, headers=headers).status_code == 403
+    removed = auth.client.delete(endpoint, headers=headers)
+    assert "Max-Age=0" in removed.headers["set-cookie"]

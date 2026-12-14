@@ -1,3 +1,4 @@
+import { accounts, getTestLogin } from "./test-login.mjs";
 import { API_BASE, SUPABASE_URL, SUPABASE_ANON_KEY } from "./api";
 
 const tokenKeys = {
@@ -70,7 +71,50 @@ export function signOutIfCurrent(portal, token) {
   if (localStorage.getItem(tokenKeys[portal]) === token) signOut(portal);
 }
 
-export async function signIn(portal, email, password) {
+export const rememberedKey = account => `test-login-enabled:${account}`;
+
+function testRequest(account, method, body) {
+  return fetch(`/api/auth/test-login/${account}`, {
+    method, headers: { "Content-Type": "application/json", "X-Test-Login": "1" },
+    credentials: "same-origin", cache: "no-store", body: body && JSON.stringify(body),
+  });
+}
+
+export async function forgetTestLogin(account) {
+  const response = await testRequest(account, "DELETE");
+  if (!response.ok) throw new Error("Could not remove the saved test login.");
+  localStorage.removeItem(rememberedKey(account));
+  window.dispatchEvent(new Event(AUTH_CHANGE));
+}
+
+async function testSession(account, refreshToken) {
+  const response = await testRequest(account, "POST", refreshToken ? { refresh_token: refreshToken } : {});
+  if (!refreshToken && [401, 403, 404].includes(response.status)) {
+    localStorage.removeItem(rememberedKey(account));
+    window.dispatchEvent(new Event(AUTH_CHANGE));
+    return null;
+  }
+  if (!response.ok) throw new Error("Test login unavailable. Try signing in without remembering this device.");
+  const body = await response.json();
+  if (body.principal?.role !== account) throw new Error("Unexpected test account.");
+  localStorage.setItem(rememberedKey(account), "1");
+  return saveSession(account === "admin" ? "staff" : "customer", body);
+}
+
+export async function signInFromForm(portal, account, form, useSaved) {
+  const fields = new FormData(form);
+  if (useSaved && localStorage.getItem(rememberedKey(account))) {
+    const principal = await testSession(account);
+    if (principal) return principal;
+  }
+  const login = useSaved ? await getTestLogin(account, fields)
+    : { email: fields.get("email"), password: fields.get("password") };
+  if (!login.password) return null;
+  const remember = account && fields.has("rememberTest") && login.email.trim().toLowerCase() === accounts[account];
+  return signIn(portal, login.email, login.password, remember ? account : null);
+}
+
+export async function signIn(portal, email, password, remember = null) {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
     throw new Error("Sign-in is unavailable because Supabase Auth is not configured.");
   }
@@ -85,7 +129,8 @@ export async function signIn(portal, email, password) {
       ? "Sign-in is temporarily unavailable."
       : "Check your email and password and confirm your email before signing in.");
   }
-  const { access_token: supabaseToken } = await auth.json();
+  const { access_token: supabaseToken, refresh_token: refreshToken } = await auth.json();
+  if (remember && refreshToken) return testSession(remember, refreshToken);
   if (!supabaseToken) throw new Error("Supabase did not return a sign-in token.");
 
   const exchange = await fetch(`${API_BASE}/api/auth/supabase/exchange`, {
@@ -97,7 +142,10 @@ export async function signIn(portal, email, password) {
     const error = await exchange.json().catch(() => ({}));
     throw new Error(error.detail || `Sign-in failed (${exchange.status}).`);
   }
-  const { access_token: token, principal } = await exchange.json();
+  return saveSession(portal, await exchange.json());
+}
+
+function saveSession(portal, { access_token: token, principal }) {
   const roles = portal === "staff" ? ["agent", "admin"] : ["customer"];
   if (!token || !roles.includes(principal?.role)) throw new Error("Invalid application session.");
 
