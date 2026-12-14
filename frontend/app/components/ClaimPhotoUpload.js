@@ -12,11 +12,12 @@ const progressLabels = {
   reviewing: "Reviewing your photos",
   review_complete: "Photo review complete",
 };
+export const photoAccept = "image/jpeg,image/png,.jpg,.jpeg,.png";
 const acceptedTypes = ["image/jpeg", "image/png"];
 const buttonClass = "ui-button ui-button-secondary px-3 py-2 text-sm";
 const pickerClass = `${buttonClass} cursor-pointer peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--text-primary)] peer-disabled:opacity-50`;
 
-function selectionError(files) {
+export function selectionError(files) {
   if (files.length > 4) return "Choose up to 4 photos.";
   if (files.some((file) => !file.size)) return "Remove any empty files.";
   if (files.some((file) => !acceptedTypes.includes(file.type) && (file.type || !/\.(jpe?g|png)$/i.test(file.name)))) {
@@ -108,7 +109,7 @@ function useReceiptProgress(claimId, receiptId, token) {
     ? confirmed.label : progressLabels.received;
 }
 
-export default function ClaimPhotoUpload({ claimId, token, eligible }) {
+export default function ClaimPhotoUpload({ claimId, token, eligible, draft, orderId, clearDraft }) {
   const [open, setOpen] = useState(false);
   const [selection, setSelection] = useState({ files: [], key: null });
   const [receipt, setReceipt] = useState(null);
@@ -209,14 +210,26 @@ export default function ClaimPhotoUpload({ claimId, token, eligible }) {
     <div className="space-y-3">
       {!receipt && (
         <>
-          <button type="button" className={buttonClass} aria-expanded={open} aria-controls={panelId}
-            disabled={uploading} onClick={() => setOpen(!open)}>
-            Upload photos
-          </button>
+          {draft?.length > 0 && !uncertain ? (
+            <button type="button" className="ui-button ui-button-primary px-3 py-2 text-sm"
+              disabled={checking || uploading}
+              onClick={() => {
+                changeSelection([...files, ...draft]);
+                setOpen(true);
+                clearDraft();
+              }}>
+              Use selected photos for order #{orderId}
+            </button>
+          ) : (
+            <button type="button" className={buttonClass} aria-expanded={open} aria-controls={panelId}
+              disabled={uploading} onClick={() => setOpen(!open)}>
+              Upload photos
+            </button>
+          )}
           <form id={panelId} hidden={!open} onSubmit={submit} className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-sm">
             <p id={limitsId} className="text-[var(--text-secondary)]">Choose 1–4 still JPEG or PNG photos, up to 5 MiB each and 12 MiB total.</p>
             <input id={inputId} type="file" name="photos" multiple
-              accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+              accept={photoAccept}
               className="peer sr-only"
               aria-describedby={invalid || error ? `${limitsId} ${errorId}` : limitsId}
               aria-invalid={invalid ? true : undefined}
@@ -245,11 +258,15 @@ export default function ClaimPhotoUpload({ claimId, token, eligible }) {
               </ul>
             )}
             {(invalid || error) && <p id={errorId} role="alert" className="text-[var(--status-danger-ink)]">{invalid || error}</p>}
+            {files.length > 0 && <p>These photos will be submitted for order #{orderId}.</p>}
             <button type="submit" className="ui-button ui-button-primary px-3 py-2 text-sm" disabled={!key || Boolean(invalid) || uploading || checking}>
               {uncertain ? "Retry photos" : "Submit photos"}
             </button>
           </form>
         </>
+      )}
+      {receipt && draft?.length > 0 && (
+        <p>Photos were already received for this claim. Your new selection is still on this device.</p>
       )}
       <p role="status" className="empty:hidden text-sm font-medium text-[var(--text-secondary)]">
         {receipt ? progressLabel : uploading ? "Uploading…" : ""}

@@ -146,7 +146,7 @@ function DeliveryDispute({ state, send, disabled }) {
   );
 }
 
-export default function OrderTriage({ reply, customerToken, send, disabled, closeOrders }) {
+export default function OrderTriage({ reply, customerToken, send, disabled, closeOrders, photoDraft, clearDraft }) {
   const { state, orders, message, status, assessment } = reply || {};
   const activeAssessment = assessment?.claim_id === state?.claim_id ? assessment : null;
   const photoEligible = activeAssessment?.next_step === "evidence_required";
@@ -242,7 +242,8 @@ export default function OrderTriage({ reply, customerToken, send, disabled, clos
               )}
               {customerToken && (
                 <ClaimPhotoUpload key={state.claim_id} claimId={state.claim_id}
-                  token={customerToken} eligible={photoEligible} />
+                  token={customerToken} eligible={photoEligible} orderId={state.order.id}
+                  draft={photoDraft} clearDraft={clearDraft} />
               )}
             </>
           )}

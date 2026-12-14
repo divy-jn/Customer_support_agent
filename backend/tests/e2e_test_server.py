@@ -199,7 +199,7 @@ class MockQuery:
 
 class MockSupabase:
     def table(self, name):
-        if demo_gateway is not None and name in {"conversations", "tickets"}:
+        if demo_gateway is not None and name in {"conversations", "tickets", "orders"}:
             return demo_gateway.table(name)
         return MockQuery(name)
 

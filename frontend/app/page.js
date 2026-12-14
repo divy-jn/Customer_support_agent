@@ -5,6 +5,7 @@ import { Suspense, useState, useRef, useEffect, useCallback, useSyncExternalStor
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import ApprovalCard from "./components/ApprovalCard";
+import { photoAccept, selectionError } from "./components/ClaimPhotoUpload";
 import OrderTriage from "./components/OrderTriage";
 import CustomerHistory from "./components/CustomerHistory";
 import PasswordResetNotice from "./components/PasswordResetNotice";
@@ -41,6 +42,7 @@ function readProfile(key, customerId) {
 
 export default function CustomerChatPage() {
   const customerToken = useSyncExternalStore(subscribeToAuth, getCustomerToken, getServerCustomerToken);
+  const [chatNumber, setChatNumber] = useState(0);
   const [sessionNotice, setSessionNotice] = useState("");
 
   const endSession = useCallback((token, notice) => {
@@ -51,13 +53,17 @@ export default function CustomerChatPage() {
 
   if (!customerToken) return <CustomerSignIn key={sessionNotice} notice={sessionNotice} />;
 
-  return <CustomerChat key={customerToken} customerToken={customerToken} endSession={endSession} />;
+  return <CustomerChat key={`${customerToken}:${chatNumber}`} startFresh={() => setChatNumber(n => n + 1)} customerToken={customerToken} endSession={endSession} />;
 }
 
-function CustomerChat({ customerToken, endSession }) {
+function CustomerChat({ customerToken, endSession, startFresh }) {
   const customerId = customerIdFromToken(customerToken);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
+  const [photoDraft, setPhotoDraft] = useState([]);
+  const [photoError, setPhotoError] = useState("");
+  const messageInput = useRef(null);
+  const photoPicker = useRef(null);
   const [sessionId, setSessionId] = useState(null);
   const [isConnected, setIsConnected] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
@@ -68,6 +74,9 @@ function CustomerChat({ customerToken, endSession }) {
   const typingTimeoutRef = useRef(null);
   const [orderHelp, setOrderHelp] = useState(null);
   const activeOrderHelp = orderHelp?.ownerToken === customerToken ? orderHelp : null;
+  const currentClaim = activeOrderHelp?.orders ? null : activeOrderHelp?.state;
+  const photoStep = currentClaim?.claim_id && currentClaim.claim_id === activeOrderHelp?.assessment?.claim_id
+    ? activeOrderHelp.assessment.next_step : null;
   const joinedAgentName = joinedAgent && joinedAgent.ownerToken === customerToken && joinedAgent.sessionId === sessionId
     ? joinedAgent.name : null;
   const [orderHelpPending, setOrderHelpPending] = useState(false);
@@ -151,6 +160,10 @@ function CustomerChat({ customerToken, endSession }) {
 
       if (data.type === "system") {
         if (data.session_id) {
+          if (socketSessionId && socketSessionId !== data.session_id) {
+            setPhotoDraft([]);
+            setPhotoError("");
+          }
           socketSessionId = data.session_id;
           setSessionId(socketSessionId);
           if (customerId) localStorage.setItem(sessionKey(customerId), socketSessionId);
@@ -337,7 +350,7 @@ function CustomerChat({ customerToken, endSession }) {
       closeHistory();
     } else {
       setDrawerOpen(true);
-      if (!customerHistory) void loadHistory();
+      void loadHistory();
     }
   };
 
@@ -431,6 +444,27 @@ function CustomerChat({ customerToken, endSession }) {
     setAutoScroll(true);
   };
 
+  function chooseChatPhotos(event) {
+    const picked = Array.from(event.target.files || []);
+    event.target.value = "";
+    if (!picked.length) return;
+    const next = [...photoDraft, ...picked];
+    const error = selectionError(next);
+    setPhotoError(error);
+    if (error) return;
+    setPhotoDraft(next);
+    setAutoScroll(true);
+    if (!activeOrderHelp?.orders && !activeOrderHelp?.state) sendOrderHelp({ kind: "open" });
+  }
+
+  const newChat = () => {
+    if (getCustomerToken() !== customerToken) return;
+    if (!window.confirm("Start a new chat? You can read saved messages in History. Unsent text and photos will be cleared.")) return;
+    localStorage.removeItem(sessionKey(customerId));
+    localStorage.removeItem(LEGACY_SESSION_KEY);
+    startFresh();
+  };
+
   const endChat = () => {
     if (getCustomerToken() !== customerToken) return;
     localStorage.removeItem(sessionKey(customerId));
@@ -465,6 +499,10 @@ function CustomerChat({ customerToken, endSession }) {
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-2">
+              {!drawerOpen && (
+                <button type="button" className="ui-button ui-button-ghost hidden px-2 py-2 text-sm sm:inline-flex"
+                  onClick={newChat}>New Chat</button>
+              )}
               {identifiedCustomer && (
                 <button
                   type="button"
@@ -503,7 +541,7 @@ function CustomerChat({ customerToken, endSession }) {
         >
           <div className="mx-auto max-w-[740px] space-y-5">
 
-            {!hasMessages && !activeOrderHelp && (
+            {!hasMessages && !activeOrderHelp && !photoDraft.length && (
               <section aria-labelledby="chat-start-heading" className="mx-auto max-w-xl pb-4 pt-7 text-center sm:pt-16">
                 <h2 id="chat-start-heading" className="text-[22px] font-semibold tracking-tight">How can we help?</h2>
                 <div className="mt-5 flex flex-wrap justify-center gap-2">
@@ -613,6 +651,8 @@ function CustomerChat({ customerToken, endSession }) {
 
             <OrderTriage
               reply={activeOrderHelp}
+              photoDraft={photoDraft}
+              clearDraft={() => { setPhotoDraft([]); setPhotoError(""); }}
               customerToken={customerToken}
               send={sendOrderHelp}
               disabled={!isConnected || orderHelpPending}
@@ -632,19 +672,56 @@ function CustomerChat({ customerToken, endSession }) {
             </button>
           )}
           <form onSubmit={sendMessage} className="mx-auto max-w-[740px] py-3">
-            {(hasMessages || activeOrderHelp) && (
-              <button
-                type="button"
-                onClick={() => sendOrderHelp({ kind: "open" })}
-                disabled={!isConnected || orderHelpPending}
-                className="ui-button ui-button-ghost mb-2 -ml-2 px-2 py-1.5 text-sm"
-              >
-                Help with an order
-              </button>
+            {photoDraft.length > 0 && (
+              <div className="mb-2 space-y-1 text-sm">
+                <p role="status" className="text-[var(--text-secondary)]">
+                  On this device only.{" "}
+                  {photoStep === "evidence_required"
+                    ? "Review your photos above before submitting."
+                    : photoStep
+                      ? "This claim does not currently request photos."
+                      : "Choose your order and issue, then check the next step. Sending a message sends text only."}
+                </p>
+                <ul aria-label="Photos on this device" className="flex gap-2 overflow-x-auto">
+                  {photoDraft.map((file, i) => (
+                    <li key={i} className="flex max-w-[75%] shrink-0 items-center rounded-lg bg-[var(--bg-subtle)] pl-3">
+                      <span className="truncate">{file.name}</span>
+                      <button type="button" className="ui-button ui-button-ghost shrink-0 px-3 py-2"
+                        aria-label={`Discard ${file.name}`} onClick={() => {
+                          setPhotoDraft(photoDraft.filter((_, index) => index !== i));
+                          setPhotoError("");
+                        }}>&times;</button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
+            {photoError && <p role="alert" className="text-sm text-[var(--status-danger-ink)]">{photoError}</p>}
+            <div className="flex items-center gap-2">
+              <input ref={photoPicker} type="file" multiple hidden accept={photoAccept} onChange={chooseChatPhotos} />
+              <button type="button" disabled={!isConnected} onClick={() => photoPicker.current.click()}
+                className="ui-button ui-button-ghost mb-2 -ml-2 gap-1 px-2 py-1.5 text-sm">
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="m21 10-9.5 9.5a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8L14 6" />
+                </svg>
+                Add photos
+              </button>
+              {(hasMessages || activeOrderHelp || photoDraft.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => sendOrderHelp({ kind: "open" })}
+                  disabled={!isConnected || orderHelpPending}
+                  className="ui-button ui-button-ghost mb-2 -ml-2 px-2 py-1.5 text-sm"
+                >
+                  Help with an order
+                </button>
+              )}
+            </div>
             <div className="flex gap-2 items-end">
               <div className="flex-1 relative">
                 <input
+                  ref={messageInput}
                   aria-label="Your message"
                   type="text"
                   value={input}
@@ -679,6 +756,18 @@ function CustomerChat({ customerToken, endSession }) {
       {drawerOpen && (
         <CustomerHistory
           customer={identifiedCustomer}
+          token={customerToken}
+          newChat={newChat}
+          disabled={!isConnected || orderHelpPending}
+          onOrder={(order) => {
+            closeHistory();
+            sendOrderHelp({ kind: "select_order", order_id: order.id, order_status: order.status });
+          }}
+          onReturn={(order) => {
+            closeHistory();
+            setInput(value => [value.trim(), `I would like to return order #${order.id}.`].filter(Boolean).join(" "));
+            messageInput.current?.focus();
+          }}
           history={customerHistory}
           error={historyError}
           onClose={closeHistory}
