@@ -36,13 +36,18 @@ def agent_headers(monkeypatch):
 
 def test_default_rate_limit_is_enforced_on_real_route(monkeypatch, agent_headers):
     limiter = Limiter(key_func=get_remote_address, default_limits=["2/minute"], storage_uri="memory://")
-    monkeypatch.setattr(app.state, "limiter", limiter)
     monkeypatch.setattr(routes, "get_dashboard_stats", lambda: '{"total_tickets": 0}')
-    client = TestClient(app)
-    codes = [
-        client.get("/api/v1/dashboard/stats", headers=agent_headers).status_code
-        for _ in range(3)
-    ]
+    # Starlette stores state dynamically, so attribute patch cleanup can delete the limiter.
+    original_limiter = app.state.limiter
+    app.state.limiter = limiter
+    try:
+        client = TestClient(app)
+        codes = [
+            client.get("/api/v1/dashboard/stats", headers=agent_headers).status_code
+            for _ in range(3)
+        ]
+    finally:
+        app.state.limiter = original_limiter
     assert codes == [200, 200, 429]
 
 
