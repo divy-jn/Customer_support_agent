@@ -62,8 +62,8 @@ def _path(ticket, receipt):
     return f"/api/v1/tickets/{ticket}/photo-receipts/{receipt}/report"
 
 
-def _staff_report(ticket, receipt):
-    result = TestClient(app).get(_path(ticket, receipt), headers=_auth(1, "agent"))
+def _staff_report(ticket, receipt, *, role="agent"):
+    result = TestClient(app).get(_path(ticket, receipt), headers=_auth(1, role))
     assert result.status_code == 200, result.text
     assert result.headers["Cache-Control"] == "no-store"
     return result.json()

@@ -145,8 +145,8 @@ def _start_worker(dsn, provider, tmp_path, name, *, retry_seconds=2, detector="l
                     process.wait(5)
 
 
-def _wait_for(check, expected, *workers):
-    deadline = monotonic() + 20
+def _wait_for(check, expected, *workers, timeout=20):
+    deadline = monotonic() + timeout
     while monotonic() < deadline:
         for process, log in workers:
             assert process.poll() is None, log.read_text(encoding="utf-8", errors="replace")
@@ -220,10 +220,10 @@ def _routes(dsn, claim):
     )
 
 
-def _wait_for_route(dsn, claim, receipt, *workers):
+def _wait_for_route(dsn, claim, receipt, *workers, timeout=20):
     # The poll helper checks every 50 ms. Use the database for synchronization and
     # exercise the HTTP contract after the commit without exhausting the API rate limit.
-    _wait_for(lambda: any(route["receipt"] == receipt for route in _routes(dsn, claim)), True, *workers)
+    _wait_for(lambda: any(route["receipt"] == receipt for route in _routes(dsn, claim)), True, *workers, timeout=timeout)
     assert _progress(claim, receipt) == "review_complete"
 
 
@@ -610,9 +610,10 @@ def test_dinov3_worker_from_upload_to_private_report(
                       for row in islice(csv.DictReader(stream), 3)] + photos[1:]
     receipt = _post(claim, *photos)["receipt_id"]
     with _start_worker(dsn, fake_vision_service, tmp_path, "dino", detector="dinov3") as worker:
-        _wait_for_route(dsn, claim, receipt, worker)
+        # Include cold ONNX startup and all views of four uploads on a CPU-only worker.
+        _wait_for_route(dsn, claim, receipt, worker, timeout=120)
     handoff, = _handoffs(dsn, claim)
-    report = _staff_report(handoff["ticket_id"], receipt)
+    report = _staff_report(handoff["ticket_id"], receipt, role="admin")
     findings = [photo["authenticity_findings"] for photo in report["photos"]]
     assert len(findings) == len(photos)
     for finding in findings:

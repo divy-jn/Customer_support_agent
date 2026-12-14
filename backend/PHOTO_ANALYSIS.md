@@ -18,9 +18,11 @@ a flag. See the [paired validation](benchmarks/edit_comparison.md#paired-validat
 
 For the primary score the worker verifies the model SHA-256, processes one 256px view at a time
 and averages the logits across up to three resized squares and four native
-patches when the short edge is at least 384px. It displays
+patches when the short edge is at least 384px. The worker stores
 `1 + 9 × sigmoid(mean_logit + 0.132)` rounded to one decimal. This scale ranks
-generation evidence. A 9 does not imply a 90% chance of fraud. Editing can
+generation evidence. The staff report displays both scores as 11 minus the stored
+value, including historical results. On screen, 10/10 means few AI signals and
+1/10 means strong AI signals. Neither is a probability of authenticity. Editing can
 leave no software tags and benign adjustments can leave tags.
 
 ## Local evaluation

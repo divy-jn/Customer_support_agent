@@ -3,6 +3,7 @@
 import Image from "next/image";
 import { useEffect, useId, useState } from "react";
 import { API_BASE } from "../lib/api";
+import { authenticityScore } from "../lib/photo-score.mjs";
 import { agentFetch } from "../lib/agent-auth";
 
 const statuses = {
@@ -31,6 +32,24 @@ const checkLabels = {
   processing: "In progress",
   retryable: "Awaiting retry",
 };
+
+function PhotoScore({ kind, finding }) {
+  const whole = kind === "ai_generation";
+  const score = authenticityScore(whole ? finding.generation_score : finding.native_patch_score);
+  if (score === null) return null;
+  return (
+    <div className="mt-2 space-y-1">
+      <p className="flex items-center justify-between gap-3 text-[var(--text-primary)]">
+        {whole ? "DINOv3 photo authenticity" : "Sampled area authenticity"}
+        <strong className="whitespace-nowrap tabular-nums">{score}/10</strong>
+      </p>
+      <p>1 = strong AI signals · 10 = few AI signals</p>
+      <p>{whole
+        ? "A high score cannot confirm the photo is genuine."
+        : "Sampled areas may miss edits. This score cannot verify morphing."}</p>
+    </div>
+  );
+}
 
 function photoReference(positions) {
   if (!positions.length) return "";
@@ -111,18 +130,7 @@ function PhotoDetails({ photo, position, receiptPath, report }) {
                 {detectorLabels[kind]}{finding.detector === "dinov3_metadata" ? " metadata" : ""}
                 {" \u00b7 "}{finding.confidence} confidence
               </p>
-              {kind === "ai_generation" && Number.isFinite(finding.generation_score) && (
-                <p className="tabular-nums text-[var(--text-primary)]">
-                  DINOv3 generation score <strong>{finding.generation_score.toFixed(1)} / 10</strong>
-                  {" · "}Higher scores suggest generated pixels. This cannot verify a photo or rule out edits.
-                </p>
-              )}
-              {kind === "digital_editing" && Number.isFinite(finding.native_patch_score) && (
-                <p>
-                  Original photo patch score <strong>{finding.native_patch_score.toFixed(1)} / 10</strong>
-                  {" · "}Higher scores suggest AI-generated detail in sampled areas. This cannot prove an edit.
-                </p>
-              )}
+              <PhotoScore kind={kind} finding={finding} />
               <p>{finding.signal}</p>
               <p>{finding.limitations}</p>
             </div>
