@@ -23,7 +23,7 @@ from app.claim_resolution_offer import router as claim_resolution_offer_router
 from app.claim_credit_issuance import router as claim_credit_issuance_router
 from app.claim_refund_reconciliation import add_staff_details
 from app.config import settings
-from app.remembered_login import router as test_account_router
+from app.demo_login import router as test_account_router
 from app.supabase_auth import exchange_supabase_token
 
 # ──────────────────────────────────────────────

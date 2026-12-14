@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     # --- Database (Supabase) ---
     supabase_url: str = Field(..., alias="SUPABASE_URL")       # required, validated below
     supabase_key: str = Field(..., alias="SUPABASE_KEY")       # server-only database credential
+    # Each secret opts this deployment into public access to that shared account.
+    demo_customer_password: SecretStr = Field(default=SecretStr(""), alias="DEMO_CUSTOMER_PASSWORD", repr=False)
+    demo_admin_password: SecretStr = Field(default=SecretStr(""), alias="DEMO_ADMIN_PASSWORD", repr=False)
     supabase_anon_key: str = Field(default="", alias="SUPABASE_ANON_KEY")
     database_password: str = Field(default="", alias="DATABASE_PASSWORD")
     database_dsn: str = Field(default="", alias="DATABASE_URL", repr=False)

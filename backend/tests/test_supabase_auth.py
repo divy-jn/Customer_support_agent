@@ -171,49 +171,49 @@ def test_history_directory_and_search_authorization(auth, monkeypatch, role, dir
     ]
 
 
-SAVED = "/api/auth/test-login/"
+DEMO = "/api/auth/test-login/"
 BROWSER = {"sec-fetch-site": "same-origin", "X-Test-Login": "1"}
 
 
 @pytest.mark.parametrize("account", ["customer", "admin"])
-def test_remembered_login(auth, monkeypatch, account):
-    from app import remembered_login as saved
+def test_one_click_demo_login(auth, monkeypatch, account):
+    from app import demo_login as demo
+    from pydantic import SecretStr
 
     monkeypatch.setattr(settings, "supabase_anon_key", "test-only")
-    email = saved.EMAILS[account]
+    email = demo.EMAILS[account]
     auth.user["email"] = email
     auth.rows["customers"].append({**CUSTOMER, "email": email, "supabase_user_id": auth.user["id"]})
     auth.rows["staff_accounts"].append({
         "supabase_user_id": auth.user["id"], "role": "admin", "display_name": "Support", "is_active": True,
     })
-    endpoint = SAVED + account
+    endpoint = DEMO + account
     post = Mock(side_effect=lambda *a, **kw: httpx.Response(
         200, request=httpx.Request("POST", "https://example.test"),
         json={"access_token": "fresh", "refresh_token": "rotated-test-secret"}))
-    monkeypatch.setattr(saved.httpx, "post", post)
-    assert auth.client.post(endpoint, json={}, headers=BROWSER).status_code == 401
-    assert auth.client.post(endpoint, json={"refresh_token": "fixture"}).status_code == 403
+    monkeypatch.setattr(demo.httpx, "post", post)
+    key = f"demo_{account}_password"
+    monkeypatch.setattr(settings, key, SecretStr(""))
+    assert auth.client.post(endpoint, headers=BROWSER).status_code == 503
+    monkeypatch.setattr(settings, key, SecretStr("fixture-password"))
+    assert auth.client.post(endpoint).status_code == 403
+    assert auth.client.post(endpoint, headers={**BROWSER, "sec-fetch-site": "cross-site"}).status_code == 403
     post.assert_not_called()
-    first = auth.client.post(endpoint, json={"refresh_token": "fixture"}, headers=BROWSER)
-    assert _payload(first)["role"] == account
-    cookie = first.headers["set-cookie"]
-    assert all(s in cookie.lower() for s in ("secure", "httponly", "samesite=strict", "path=/"))
-    assert "rotated-test-secret" not in cookie + first.text
-    value = first.cookies[saved._cookie(account)]
-    headers = {**BROWSER, "cookie": f"{saved._cookie(account)}={value}"}
-    resumed = auth.client.post(endpoint, json={}, headers=headers)
-    assert _payload(resumed)["role"] == account
-    assert post.call_args.kwargs["json"] == {"refresh_token": "rotated-test-secret"}
-    other = "customer" if account == "admin" else "admin"
-    wrong = {**BROWSER, "cookie": f"{saved._cookie(other)}={value}"}
-    assert auth.client.post(SAVED + other, json={}, headers=wrong).status_code == 401
-    expired = saved._cipher(account).encrypt_at_time(b"invalid", current_time=1).decode()
-    assert auth.client.post(endpoint, json={}, headers={
-        **BROWSER, "cookie": f"{saved._cookie(account)}={expired}"}).status_code == 401
+    for body in (None, {"email": "other@example.test", "password": "ignored", "role": "agent"}):
+        result = auth.client.post(endpoint, json=body, headers=BROWSER)
+        assert _payload(result)["role"] == account
+        assert post.call_args.kwargs["params"] == {"grant_type": "password"}
+        assert post.call_args.kwargs["json"] == {"email": email, "password": "fixture-password"}
+        assert "set-cookie" not in result.headers
+        assert result.headers["cache-control"] == "no-store"
+        assert not any(v in result.text for v in ("rotated-test-secret", "fixture-password", "fresh"))
     if account == "admin":
-        auth.rows["staff_accounts"][0]["is_active"] = False
-        assert auth.client.post(endpoint, json={}, headers=headers).status_code == 403
+        staff = auth.rows["staff_accounts"][0]
+        staff["role"] = "agent"
+        assert auth.client.post(endpoint, headers=BROWSER).status_code == 403
+        staff.update(role="admin", is_active=False)
+        assert auth.client.post(endpoint, headers=BROWSER).status_code == 403
     auth.user["email"] = "other@example.test"
-    assert auth.client.post(endpoint, json={}, headers=headers).status_code == 403
-    removed = auth.client.delete(endpoint, headers=headers)
-    assert "Max-Age=0" in removed.headers["set-cookie"]
+    assert auth.client.post(endpoint, headers=BROWSER).status_code == 403
+    post.side_effect = httpx.TimeoutException("upstream")
+    assert auth.client.post(endpoint, headers=BROWSER).status_code == 503

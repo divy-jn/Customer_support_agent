@@ -1,13 +1,11 @@
 "use client";
 
-import { accounts } from "../lib/test-login.mjs";
-import RememberTestLogin from "./RememberTestLogin";
 import Link from "next/link";
 import ThemeToggle from "./ThemeToggle";
 
 import { Fragment, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import PasswordResetNotice from "./PasswordResetNotice";
-import { getPortalToken, getStaffRole, signInFromForm, signOut, subscribeToAuth } from "../lib/supabase-auth";
+import { getPortalToken, getStaffRole, signIn, signInDemo, signOut, subscribeToAuth } from "../lib/supabase-auth";
 
 const getStaffToken = () => getPortalToken("staff");
 const getServerToken = () => null;
@@ -33,13 +31,8 @@ export default function StaffAuthGate({ adminOnly = false, children }) {
     setError("");
     setBusy(true);
     try {
-      const form = testLogin ? event.currentTarget.form : event.currentTarget;
-      const staff = await signInFromForm("staff", adminOnly ? "admin" : null, form, testLogin);
-      if (!staff) {
-        setEmail(accounts.admin);
-        setError("Sign in once and select Remember this test login for one-click access.");
-        form.elements.namedItem("password").focus();
-      }
+      if (testLogin && adminOnly) await signInDemo("admin");
+      else await signIn("staff", email, password);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -77,7 +70,6 @@ export default function StaffAuthGate({ adminOnly = false, children }) {
                 name="password" type="password" autoComplete="current-password" value={password}
                 onChange={(event) => setPassword(event.target.value)} required />
             </label>
-            {adminOnly && <RememberTestLogin account="admin" email={email} busy={busy} />}
             <Link href={adminOnly ? "/reset-password?portal=admin" : "/reset-password?portal=staff"} className="ui-link block text-sm">Forgot password?</Link>
             {error && <p role="alert" className="text-sm text-[var(--status-danger-ink)]">{error}</p>}
             <button type="submit" disabled={busy} className="ui-button ui-button-primary min-h-11 w-full p-2">

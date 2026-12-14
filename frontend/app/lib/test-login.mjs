@@ -1,28 +1,11 @@
-// Account names are public identifiers. Passwords stay with the browser's password manager.
-export const accounts = {
-  customer: "customer@csa.divyjain.me",
-  admin: "admin@csa.divyjain.me",
-};
-
-export async function getTestLogin(portal, fields, browser = window) {
-  const email = accounts[portal];
-  if (!email) throw new Error("Unknown test account.");
-  const matches = (value) => value?.trim().toLowerCase() === email;
-
-  // Some password managers populate the inputs without updating React state.
-  if (matches(fields.get("email")) && fields.get("password")) {
-    return { email, password: fields.get("password") };
-  }
-
-  if (browser.PasswordCredential && browser.navigator.credentials?.get) {
-    try {
-      const saved = await browser.navigator.credentials.get({ password: true, mediation: "required" });
-      if (saved?.type === "password" && matches(saved.id) && saved.password) {
-        return { email, password: saved.password };
-      }
-    } catch {
-      // A cancelled or unavailable account chooser falls back to standard sign-in.
-    }
-  }
-  return { email, password: null };
+export async function requestDemoLogin(account, send = fetch) {
+  if (!["customer", "admin"].includes(account)) throw new Error("Unknown demo account.");
+  const response = await send("/api/auth/test-login/" + account, {
+    method: "POST", headers: { "X-Test-Login": "1" },
+    credentials: "same-origin", cache: "no-store",
+  });
+  if (!response.ok) throw new Error("Demo sign-in is unavailable. Please try again later.");
+  const session = await response.json();
+  if (session.principal?.role !== account) throw new Error("Unexpected demo account.");
+  return session;
 }
