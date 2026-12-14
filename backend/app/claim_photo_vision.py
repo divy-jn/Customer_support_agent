@@ -209,6 +209,11 @@ def _reject_constant(_value):
 def _validate_findings(raw: str, photos: tuple[VisionPhoto, ...]) -> VisionFindings:
     if not isinstance(raw, str) or len(raw) > MAX_REPLY_CHARS:
         raise ValueError("Vision response must be bounded JSON text.")
+    # Nova Lite sometimes wraps its single JSON response in a Markdown code block.
+    # Do not extract JSON from prose or relax field, size or citation checks.
+    raw = raw.strip()
+    if raw.startswith("```json\n") and raw.endswith("\n```"):
+        raw = raw[len("```json\n"):-len("\n```")]
     data = json.loads(raw, object_pairs_hook=_unique_fields, parse_constant=_reject_constant)
     return VisionFindings.model_validate(data, context={"photo_positions": {photo.position for photo in photos}})
 

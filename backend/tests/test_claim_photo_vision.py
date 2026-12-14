@@ -218,6 +218,21 @@ def test_active_lease_is_skipped_and_expired_lease_can_be_recovered(test_postgre
     assert len(provider.calls) == 1
 
 
+def test_nova_json_fence_preserves_strict_receipt_validation():
+    photos = tuple(vision.VisionPhoto(i, b"jpeg") for i in (1, 2))
+    raw = json.dumps(_findings())
+    block = f"```json\n{raw}\n```"
+    assert vision._validate_findings(block, photos) == vision._validate_findings(raw, photos)
+    duplicate = raw.replace('{"product_model":', '{"product_model":null,"product_model":', 1)
+    for invalid in (
+        "Result: " + block, block + " text", block + block, block[:-3],
+        block.replace(raw, duplicate), block.replace("[1]", "[99]"),
+        block + " " * vision.MAX_REPLY_CHARS,
+    ):
+        with pytest.raises(ValueError):
+            vision._validate_findings(invalid, photos)
+
+
 def test_bedrock_converse_adapter_sends_one_ordered_private_request(monkeypatch, caplog):
     monkeypatch.setattr(settings, "llm_provider", "bedrock")
     caplog.set_level(logging.DEBUG, logger="langchain_aws.chat_models.bedrock_converse")
