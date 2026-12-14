@@ -1,5 +1,6 @@
 "use client";
 
+import { getTestLogin } from "./lib/test-login.mjs";
 import Link from "next/link";
 import { Suspense, useState, useRef, useEffect, useCallback, useSyncExternalStore } from "react";
 import ReactMarkdown from "react-markdown";
@@ -789,13 +790,23 @@ function CustomerSignIn({ notice }) {
     signInHeadingRef.current?.focus();
   }, []);
 
-  const handleIdentify = async (event) => {
+  const handleIdentify = async (event, testLogin = false) => {
     event.preventDefault();
-    if (!customerEmail.trim() || !customerPassword || identifying) return;
+    if (identifying || (!testLogin && (!customerEmail.trim() || !customerPassword))) return;
     setSignInError("");
     setIdentifying(true);
     try {
-      const customer = await signIn("customer", customerEmail, customerPassword);
+      const form = testLogin ? event.currentTarget.form : event.currentTarget;
+      const login = testLogin
+        ? await getTestLogin("customer", new FormData(form))
+        : { email: customerEmail, password: customerPassword };
+      if (!login.password) {
+        setCustomerEmail(login.email);
+        setSignInError("Choose the saved customer password or enter it, then sign in.");
+        form.elements.namedItem("password").focus();
+        return;
+      }
+      const customer = await signIn("customer", login.email, login.password);
       localStorage.removeItem(sessionKey(customer.id));
       if (readProfile(LEGACY_PROFILE_KEY, String(customer.id))) localStorage.removeItem(LEGACY_SESSION_KEY);
       localStorage.setItem(profileKey(customer.id), JSON.stringify(customer));
@@ -823,6 +834,7 @@ function CustomerSignIn({ notice }) {
             Email
             <input
               id="customer-email"
+              name="email"
               type="email"
               autoComplete="username"
               required
@@ -834,6 +846,7 @@ function CustomerSignIn({ notice }) {
           <label className="grid gap-1.5 text-sm font-medium">
             Password
             <input
+              name="password"
               type="password"
               autoComplete="current-password"
               required
@@ -849,6 +862,14 @@ function CustomerSignIn({ notice }) {
             className="ui-button ui-button-primary min-h-11 w-full px-4 text-sm"
           >
             {identifying ? "Signing in…" : "Sign in"}
+          </button>
+          <button
+            type="button"
+            disabled={identifying}
+            onClick={(event) => handleIdentify(event, true)}
+            className="ui-button ui-button-secondary min-h-11 w-full px-4 text-sm"
+          >
+            Log in as test customer
           </button>
           <Link href="/reset-password" className="ui-link inline-flex min-h-9 items-center text-sm underline">
             Forgot password?

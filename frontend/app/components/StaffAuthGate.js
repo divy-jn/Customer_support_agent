@@ -1,5 +1,6 @@
 "use client";
 
+import { getTestLogin } from "../lib/test-login.mjs";
 import Link from "next/link";
 import ThemeToggle from "./ThemeToggle";
 
@@ -25,12 +26,21 @@ export default function StaffAuthGate({ adminOnly = false, children }) {
     previousRole.current = role;
   }, [role]);
 
-  async function submit(event) {
+  async function submit(event, testLogin = false) {
     event.preventDefault();
+    if (busy) return;
     setError("");
     setBusy(true);
     try {
-      await signIn("staff", email, password);
+      const form = testLogin ? event.currentTarget.form : event.currentTarget;
+      const login = testLogin ? await getTestLogin("admin", new FormData(form)) : { email, password };
+      if (!login.password) {
+        setEmail(login.email);
+        setError("Choose the saved administrator password or enter it, then sign in.");
+        form.elements.namedItem("password").focus();
+        return;
+      }
+      await signIn("staff", login.email, login.password);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -61,11 +71,11 @@ export default function StaffAuthGate({ adminOnly = false, children }) {
             <Suspense fallback={null}><PasswordResetNotice /></Suspense>
             <label className="grid gap-1">Email
               <input className="ui-input"
-                type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required />
+                name="email" type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required />
             </label>
             <label className="grid gap-1">Password
               <input className="ui-input"
-                type="password" autoComplete="current-password" value={password}
+                name="password" type="password" autoComplete="current-password" value={password}
                 onChange={(event) => setPassword(event.target.value)} required />
             </label>
             <Link href={adminOnly ? "/reset-password?portal=admin" : "/reset-password?portal=staff"} className="ui-link block text-sm">Forgot password?</Link>
@@ -73,6 +83,12 @@ export default function StaffAuthGate({ adminOnly = false, children }) {
             <button type="submit" disabled={busy} className="ui-button ui-button-primary min-h-11 w-full p-2">
               {busy ? "Signing in…" : "Sign in"}
             </button>
+            {adminOnly && (
+              <button type="button" disabled={busy} onClick={(event) => submit(event, true)}
+                className="ui-button ui-button-secondary min-h-11 w-full px-4 text-sm">
+                Log in as test administrator
+              </button>
+            )}
           </form>
         )}
       </div>
