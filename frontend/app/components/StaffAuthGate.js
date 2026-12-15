@@ -31,7 +31,7 @@ export default function StaffAuthGate({ adminOnly = false, children }) {
     setError("");
     setBusy(true);
     try {
-      if (testLogin) await signInDemo(adminOnly ? "admin" : "agent");
+      if (testLogin) await signInDemo("admin");
       else await signIn("staff", email, password);
     } catch (err) {
       setError(err.message);
@@ -77,7 +77,7 @@ export default function StaffAuthGate({ adminOnly = false, children }) {
             </button>
             <button type="button" disabled={busy} onClick={(event) => submit(event, true)}
               className="ui-button ui-button-secondary min-h-11 w-full px-4 text-sm">
-              {adminOnly ? "Log in as test administrator" : "Log in as test agent"}
+              {adminOnly ? "Log in as test administrator" : "Open agent dashboard as test administrator"}
             </button>
           </form>
         )}

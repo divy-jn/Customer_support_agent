@@ -171,18 +171,17 @@ test("admin loads and filters authenticated activity logs", async ({ page }) => 
   expect(requests.at(-1)).toEqual({ limit: "100", level: "WARNING", search: "missing" });
 });
 
-test("test agent opens the staff dashboard and cannot enter admin", async ({ page }) => {
-  const token = appToken("agent");
-  await page.route("**/api/auth/test-login/agent", async (route) => {
+test("agent dashboard uses the existing test administrator login", async ({ page }) => {
+  const token = appToken("admin");
+  await page.route("**/api/auth/test-login/admin", async (route) => {
     expect(route.request().method()).toBe("POST");
     expect(route.request().postData()).toBeNull();
-    await route.fulfill({ json: { access_token: token, principal: { role: "agent" } } });
+    await route.fulfill({ json: { access_token: token, principal: { role: "admin" } } });
   });
   await page.route("**/api/v1/dashboard/**", (route) => route.fulfill({ status: 503 }));
   await page.goto("/agent");
   await expect(page.getByRole("button", { name: "Log in as test administrator" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Log in as test agent" }).click();
+  await page.getByRole("button", { name: "Open agent dashboard as test administrator" }).click();
   await expect(page.getByRole("heading", { name: "Support overview" })).toBeVisible();
-  await page.goto("/admin/settings");
-  await expect(page.getByRole("alert").filter({ hasText: "403" })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("intellisupport_staff_role"))).toBe("admin");
 });
