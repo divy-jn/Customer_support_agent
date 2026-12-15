@@ -1,320 +1,227 @@
-# IntelliSupport - Intelligent Multi-Agent Customer Support System
+# IntelliSupport
 
-[![Continuous Integration](https://github.com/divy-jn/Customer_support_agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/divy-jn/Customer_support_agent/actions/workflows/ci.yml)
-[![Node.js](https://img.shields.io/badge/Frontend-Next.js%2016%20%7C%20React%2019-black)](file:///c:/building%20projs/major_proj/frontend)
-[![Python](https://img.shields.io/badge/Backend-FastAPI%20%7C%20Python%203.10%2B-blue)](file:///c:/building%20projs/major_proj/backend)
-[![LangGraph](https://img.shields.io/badge/Orchestration-LangGraph%20V2-green)](file:///c:/building%20projs/major_proj/backend/app/agents/domain_graph.py)
-[![Database](https://img.shields.io/badge/Database-PostgreSQL%2015%20%7C%20Supabase-336791)](file:///c:/building%20projs/major_proj/backend/scripts/schema.sql)
-[![Vector DB](https://img.shields.io/badge/Vector%20Search-Pinecone-teal)](file:///c:/building%20projs/major_proj/backend/app/rag)
+[![CI on main](https://github.com/divy-jn/Customer_support_agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/divy-jn/Customer_support_agent/actions/workflows/ci.yml)
+[![License MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**IntelliSupport** is an enterprise-grade, full-stack Customer Support Agent designed to autonomously resolve complex customer inquiries, execute transactional operations with cryptographic verification, manage real-time human escalation, and enforce strict identity isolation.
+IntelliSupport is a retail support application. Customers can ask about a product, track an order, attach evidence to a claim and return to the same conversation. Support agents can pick up the conversation, inspect the order and follow up through a ticket. Administrators manage knowledge, settings and activity logs.
 
-Built on an event-driven **LangGraph V2** multi-agent architecture with a **FastAPI** WebSocket backend and a **Next.js 16** frontend, IntelliSupport addresses common conversational AI failure modes—such as context loss, accidental side-effects, race conditions, and unauthorized data access.
+[Try the customer chat](https://csa.divyjain.me/) · [Agent dashboard](https://csa.divyjain.me/agent) · [Admin console](https://csa.divyjain.me/admin) · [Service health](https://csa.divyjain.me/health)
 
----
+> [!WARNING]
+> The hosted demo offers public test sign-in. The agent and admin demo buttons use the **same administrator account**. Use synthetic data only. Never enter real payment details, private documents or customer information. Disable demo sign-in before connecting real customer data.
 
-## 🎯 Problem Statement & Design Objectives
+[Quick start](#local-setup) · [Architecture](#how-a-request-moves-through-the-system) · [Claims](#claim-review-and-compensation) · [Testing](#testing) · [Deployment](#deployment-and-health) · [Contributing](#branch-workflow)
 
-Modern customer support automation frequently suffers from:
-1. **Unbounded Agent Actions**: Conversational agents directly executing irreversible side effects (e.g., refunds or cancellations) upon ambiguous user intent.
-2. **Context Loss During Escalation**: Disconnected transfers between automated agents and human staff requiring users to repeat history.
-3. **Dual-Write Vulnerabilities**: Database state changes succeeding while notifications or webhooks silently fail.
-4. **Data Leakage & Insecure Multi-Tenancy**: Agents accessing or modifying resources outside the authenticated customer's boundary.
+## Explore the demo
 
-### Core Objectives
-- **Cryptographic Human-in-the-Loop (HITL) Gating**: Two-phase proposal and execution protocol bound by HMAC-SHA256 signatures and Compare-and-Swap (CAS) state validation.
-- **Domain-Oriented Specialization**: Deterministic semantic routing across specialized sub-agents (`General`, `Product`, `Order`, `Payment`).
-- **Transactional Consistency**: Transactional outbox engine and row-level idempotency locks to guarantee at-least-once delivery with zero duplicate executions.
-- **Fail-Closed Security Model**: Strict database-backed session validation, rate limiting, and zero-spoofing ownership verification.
+| Portal | Try this |
+| --- | --- |
+| [Customer](https://csa.divyjain.me/) | Sign in with the test customer. Ask “Where is my latest order?” Then ask a follow-up about an item, check a policy or reopen a saved chat. |
+| [Agent](https://csa.divyjain.me/agent) | Select **Open agent dashboard as test administrator**. Review [active sessions](https://csa.divyjain.me/agent/sessions), [customers](https://csa.divyjain.me/agent/customers), [products](https://csa.divyjain.me/agent/products) and [support tickets](https://csa.divyjain.me/agent/tickets). |
+| [Admin](https://csa.divyjain.me/admin) | Inspect [knowledge](https://csa.divyjain.me/admin/knowledge), [settings](https://csa.divyjain.me/admin/settings) and [activity logs](https://csa.divyjain.me/admin/logs). Ordinary agent accounts cannot open admin pages. |
 
----
+To see a handoff from both sides, use separate browser profiles for the customer and staff sessions. Ask for a human in chat, then check the staff workspace for the conversation and ticket. Avoid changing shared settings or sending email during a walkthrough.
 
-## 🏗️ Architecture Overview
+## How a request moves through the system
 
 ```mermaid
-graph TD
-    subgraph Frontend - Next.js 16 & React 19
-        C[Customer Chat UI]
-        AC[ApprovalCard UX]
-        A[Agent Dashboard]
-    end
-
-    subgraph Transport & Security
-        WS[WebSocket Manager & Rate Limiter]
-        REST[FastAPI REST API]
-        AUTH[JWT & Session Ownership Validator]
-    end
-
-    subgraph LangGraph V2 Multi-Agent Engine
-        SR[Semantic Router]
-        SUP[Supervisor & WorkflowState Engine]
-        subgraph Specialized Domain Agents
-            GA[General Agent]
-            PA[Product Agent]
-            OA[Order Agent]
-            PYA[Payment Agent]
-        end
-        GDN[Guardian Policy Engine]
-        RC[Structured Response Composer]
-        HIL[ApprovalService HMAC-SHA256 / CAS]
-    end
-
-    subgraph Data & Persistence
-        PG[(PostgreSQL 15 / Supabase)]
-        OUTBOX[(Transactional Outbox)]
-        PIN[(Pinecone Vector DB)]
-        RW[Reconciliation & Outbox Worker]
-    end
-
-    C <-->|WebSocket + JWT| WS
-    A <-->|WebSocket + Agent Auth| WS
-    WS --> AUTH --> SUP
-    SUP --> SR
-    SR --> GA & PA & OA & PYA
-    OA & PYA <--> HIL
-    GA & PA & OA & PYA --> GDN --> RC
-    PA <--> PIN
-    HIL <--> PG
-    REST <--> PG
-    PG --> OUTBOX --> RW
+flowchart TD
+    Customer[Customer chat] --> Web[Next.js 16 and React 19]
+    Staff[Agent and admin portals] --> Web
+    Web -->|Sign in| Auth[Supabase Auth]
+    Web <-->|REST and WebSocket| API[FastAPI]
+    API -->|Verify identity and role| Auth
+    API --> Graph[LangGraph V2]
+    Graph --> Domains[General / Product / Order / Payment]
+    Domains --> Model[AWS Bedrock or Vertex AI]
+    Domains --> KB[Policy retrieval with Pinecone]
+    Domains --> Policy[Tool permissions and approval checks]
+    Policy --> DB[(Supabase PostgreSQL)]
+    API <--> DB
+    DB --> Outbox[Outbox worker]
+    Outbox --> Mail[Gmail notifications]
+    DB --> Photos[Claim photo and credit worker]
+    Photos --> DB
+    DB --> Refund[Refund reconciliation poller]
+    Refund --> Tickets[Support Tickets]
+    Tickets --> Staff
 ```
 
----
+| Responsibility | Implementation |
+| --- | --- |
+| Identity | [Supabase token exchange](backend/app/supabase_auth.py) maps a verified user to a customer or an active staff account. [API dependencies](backend/app/dependencies.py) enforce the application role. |
+| Conversation | [Customer UI](frontend/app/page.js) and [WebSocket handlers](backend/app/websocket/) carry messages and restore context. [Persistence](backend/app/persistence/) manages sessions and transcripts. |
+| AI routing | The [domain graph](backend/app/agents/domain_graph.py) selects a specialist. [Routing policy](backend/app/agents/routing_policy.py), [Guardian](backend/app/agents/guardian.py) and [approval service](backend/app/agents/approval_service.py) constrain actions. |
+| Tools and handoff | [Tools](backend/app/tools.py), [MCP servers](backend/app/mcp/) and [escalation services](backend/app/escalation/) connect chat to catalog, orders and staff workflows. |
+| Notifications | [Outbox](backend/app/outbox/) records pending work for asynchronous dispatch and retry. [Email templates](backend/app/email_service.py) and the [Gmail service](backend/app/mcp/gmail_server.py) handle delivery. |
+| Operations | [LangSmith mapping](docs/langsmith_mapping.md) describes traces. [Deployment notes](DEPLOY.md) cover model settings, tracing privacy, worker configuration and troubleshooting. |
 
-## ✨ Key Architectural Components
+## Claim review and compensation
 
-### 1. LangGraph V2 Domain-Oriented Multi-Agent System
-- **Deterministic Semantic Router** ([`domain_graph.py`](file:///c:/building%20projs/major_proj/backend/app/agents/domain_graph.py)): Classifies intent into explicit business domains (`general`, `product`, `order`, `payment`).
-- **Typed Workflow State** ([`models.py`](file:///c:/building%20projs/major_proj/backend/app/models.py)): Tracks active domain, turn counters, and domain parameters with optimistic concurrency control.
-- **Domain Sub-Agents**:
-  - **General Agent** ([`general_agent.py`](file:///c:/building%20projs/major_proj/backend/app/agents/general_agent.py)): Answers store policies and FAQs using Pinecone vector retrieval.
-  - **Product Agent** ([`rag_agent.py`](file:///c:/building%20projs/major_proj/backend/app/agents/rag_agent.py)): Handles catalog discovery, inventory lookups, and warranty validation.
-  - **Order Agent** ([`order_agent.py`](file:///c:/building%20projs/major_proj/backend/app/agents/order_agent.py)): Manages order tracking, address updates, and cancellation workflows.
-  - **Payment Agent** ([`payment_agent.py`](file:///c:/building%20projs/major_proj/backend/app/agents/payment_agent.py)): Handles billing status, invoices, and refund proposals.
-- **Guardian Policy Engine** ([`guardian.py`](file:///c:/building%20projs/major_proj/backend/app/agents/guardian.py)): Enforces deterministic escalation boundaries, automated support ticket creation, and policy guardrails.
-- **Response Composer** ([`response_composer.py`](file:///c:/building%20projs/major_proj/backend/app/agents/response_composer.py)): Normalizes tone, citations, and structure across all domain paths.
-- **Runtime Mode Switch**: Controlled via `AGENT_ARCHITECTURE_MODE` (`v2_all`, `v2_shadow`, `v1_only`) enabling seamless rollback if required.
+A customer can attach a photo to a claim in [chat](frontend/app/components/ClaimPhotoUpload.js). The [photo worker](backend/app/claim_photo_worker.py) processes receipts. [Review routing](backend/app/claim_photo_routing.py) can direct a case to a specialist. A completed review alone does not guarantee compensation.
 
-### 2. Cryptographic Human-in-the-Loop (HITL) Approval Engine
-High-risk side-effects (e.g. `process_refund`, `cancel_order`) cannot be directly executed in a single conversational turn:
-- **Phase 1: Cryptographic Proposal**: The agent creates a `PendingApproval` record with a unique `approval_id`, bounded parameters, and an HMAC-SHA256 signature calculated with a high-entropy secret.
-- **Phase 2: Compare-and-Swap Execution**: When confirmation is submitted, [`ApprovalService`](file:///c:/building%20projs/major_proj/backend/app/agents/approval_service.py) verifies the cryptographic signature, validates expiration, and executes a atomic CAS state change (`pending -> approved`). Duplicate requests or race conditions are rejected.
-- **Frontend Interactive Component**: Dedicated [`ApprovalCard.js`](file:///c:/building%20projs/major_proj/frontend/app/components/ApprovalCard.js) UI renders clear, non-technical summaries of pending actions with explicit **Confirm** and **Cancel** controls.
-- **Interruption Resilience**: If the user switches domains (e.g., asks a product question) during a pending approval, the approval remains intact and does not accidentally trigger on ambiguous replies.
+The following is the **backend API contract**. The current chat UI supports evidence upload and review status. It does not yet include an end-to-end offer selection and confirmation screen.
 
-### 3. Transactional Outbox, Idempotency & Database Resilience
-- **Transactional Outbox** ([`outbox/lifecycle.py`](file:///c:/building%20projs/major_proj/backend/app/outbox/lifecycle.py)): Email notifications and external side-effects are saved into `outbox_events` within the same atomic database transaction as business operations.
-- **Standalone Outbox Worker** ([`outbox/standalone.py`](file:///c:/building%20projs/major_proj/backend/app/outbox/standalone.py)): Asynchronously polls, delivers, and acknowledges pending outbox records with exponential backoff and retry budgets.
-- **Concurrency & Idempotency Protection**: Tested under high concurrent loads using PostgreSQL `SELECT ... FOR UPDATE` locks on `idempotency_records` to prevent double-spending or duplicate operations.
+| Customer-scoped operation | What it establishes |
+| --- | --- |
+| `GET /api/v1/claims/{claim_id}/resolution-offer` | Returns the next review step, an existing acceptance or eligible options with affected items, quantities, INR amount and terms. |
+| `POST /api/v1/claims/{claim_id}/resolution-offer/confirm` | Records an explicit choice and reserves the affected lines. Send the option’s `confirmation_reference` in JSON and a UUID in the `Idempotency-Key` header. |
+| `GET /api/v1/claims/{claim_id}/resolution-credit` | Checks the credit status. Show the issued reference and expiry only after issuance. |
 
-### 4. Security, Session Isolation & Audit Redaction
-- **Session Ownership Validation**: WebSockets verify that the connection's authenticated `customer_id` matches the persistent database owner, preventing cross-tenant session hijacking.
-- **Tool-Level Sandboxing**: Injected `customer_id` context ensures the model cannot fabricate or override user IDs to query unauthorized records.
-- **Sensitive Data Scrubbing** ([`logging_security.py`](file:///c:/building%20projs/major_proj/backend/app/logging_security.py)): Automatic redaction of credentials, API tokens, passwords, and PII from application logs.
-- **Rate Limiting**: Sliding-window rate limiters on WebSocket connections to protect against flooding.
+Retry a lost confirmation response with the same key and reference. If the server returns changed terms, review the new offer and ask for fresh confirmation. See the [offer implementation](backend/app/claim_resolution_offer.py) and [contract tests](backend/tests/test_claim_resolution_offer.py).
 
----
+- **Store credit** — [credit issuance](backend/app/claim_credit_issuance.py) runs separately from acceptance. A recorded choice can still be waiting for issuance.
+- **Original payment method** — the [reconciliation poller](backend/app/claim_refund_reconciliation.py) links the acceptance to a billing ticket titled **Original-method refund reconciliation**. Staff review the payment, amount and affected lines. Queueing does not initiate or settle a provider refund.
 
-## 🛠️ Technology Stack
+## Local setup
 
-| Layer | Technologies |
-| :--- | :--- |
-| **Backend Framework** | Python 3.10+, FastAPI, Uvicorn, WebSockets, Pydantic v2 |
-| **AI Orchestration** | LangGraph, LangChain, Google Gemini (`google-genai`), Pinecone Vector DB |
-| **Relational Database** | PostgreSQL 15 / Supabase, Psycopg2, Connection Pooling |
-| **Frontend Platform** | Next.js 16 (App Router), React 19, Vanilla CSS, Tailwind CSS |
-| **Testing & CI** | Pytest, Playwright E2E, GitHub Actions CI/CD (Ubuntu + Postgres 15 service) |
+Use **Python 3.12**, **Node.js 22** and npm to match CI. The application uses Supabase Auth and its data API. A standalone PostgreSQL database is useful for integration tests but does not provide those services.
 
----
+### 1. Install dependencies
 
-## 📁 Repository Structure
+Start in a fresh checkout. The examples use PowerShell.
 
-```text
-major_proj/
-├── .github/workflows/
-│   └── ci.yml                          # 3-tier CI pipeline: Frontend, Backend, PostgreSQL 15
-├── backend/
-│   ├── app/
-│   │   ├── agents/                     # LangGraph V2 Multi-Agent Engine
-│   │   │   ├── approval_service.py     # HMAC-SHA256 HITL approval service
-│   │   │   ├── domain_graph.py         # V2 Semantic router and graph definitions
-│   │   │   ├── general_agent.py        # General & FAQ support agent
-│   │   │   ├── guardian.py             # Policy guardrail & escalation classifier
-│   │   │   ├── order_agent.py          # Order management domain agent
-│   │   │   ├── payment_agent.py        # Payment & refund domain agent
-│   │   │   ├── rag_agent.py            # Knowledge base retriever agent
-│   │   │   ├── response_composer.py    # Structured tone and formatting composer
-│   │   │   └── supervisor.py           # Multi-turn supervisor workflow coordinator
-│   │   ├── outbox/                     # Transactional outbox pattern & worker
-│   │   ├── persistence/                # Redis and PostgreSQL session state storage
-│   │   ├── websocket/                  # Live chat handlers, rate limiters, connection manager
-│   │   ├── config.py                   # Pydantic environment configuration
-│   │   ├── main.py                     # FastAPI application entry point
-│   │   └── models.py                   # Domain schemas, state schemas, approval models
-│   ├── scripts/
-│   │   ├── schema.sql                  # Canonical PostgreSQL DDL (tables, indexes, triggers)
-│   │   ├── seed_database.py            # Development seed script
-│   │   ├── test_fixtures.sql           # Integration test data fixtures
-│   │   └── test_roles.sql              # Database privilege & role isolation definitions
-│   └── tests/                          # 940+ unit, integration, and concurrency tests
-├── frontend/
-│   ├── app/
-│   │   ├── agent/                      # Support staff live co-pilot dashboard
-│   │   ├── components/
-│   │   │   └── ApprovalCard.js         # Interactive cryptographic HITL confirmation card
-│   │   ├── page.js                     # Customer chat interface
-│   │   └── layout.js                   # Application root layout
-│   ├── e2e/
-│   │   └── approval_ux.spec.js         # Playwright end-to-end browser tests
-│   └── playwright.config.js            # Playwright browser testing configuration
-└── docs/                               # Architecture decision records (ADRs) & specifications
-```
-
----
-
-## 🚀 Getting Started
-
-### Prerequisites
-- **Python**: 3.10, 3.11, or 3.12
-- **Node.js**: 18.x or 20.x+
-- **PostgreSQL**: 15+ (Local instance or Supabase project)
-
----
-
-### 1. Environment Configuration
-
-#### Backend Configuration
-Create `backend/.env` based on `backend/.env.example`:
-```ini
-# Application Secrets
-JWT_SECRET=your-minimum-32-character-jwt-secret-here
-APPROVAL_SIGNING_SECRET=your-minimum-32-character-hmac-secret-here
-AGENT_SECRET=your-minimum-32-character-agent-secret-here
-
-# Architecture Mode: v2_all, v2_shadow, or v1_only
-AGENT_ARCHITECTURE_MODE=v2_all
-
-# Database Connections
-SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_KEY=your-supabase-key
-POSTGRES_URL=postgresql://user:password@localhost:5432/dbname
-
-# AI Services
-GEMINI_API_KEY=your-google-gemini-api-key
-PINECONE_API_KEY=your-pinecone-api-key
-PINECONE_INDEX=customer-support
-```
-
-#### Frontend Configuration
-Create `frontend/.env.local`:
-```ini
-NEXT_PUBLIC_API_URL=http://localhost:8000
-NEXT_PUBLIC_WS_URL=ws://localhost:8000
-```
-
----
-
-### 2. Database Setup
-
-Apply the canonical database schema and seed initial data:
-```bash
-# Apply schema to PostgreSQL
-psql -d your_database -f backend/scripts/schema.sql
-
-# Seed demo catalog, customers, and orders
-python backend/scripts/seed_database.py
-```
-
----
-
-### 3. Running Backend Services
-
-#### FastAPI Application
-```bash
+```powershell
+git clone https://github.com/divy-jn/Customer_support_agent.git
+cd Customer_support_agent
 cd backend
-python -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-
-# Start FastAPI server
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+cd ../frontend
+npm ci
+cd ..
 ```
 
-#### Standalone Outbox Worker (Optional / Production)
-In a separate terminal, launch the transactional outbox worker:
-```bash
+On macOS or Linux, use `python3.12 -m venv .venv`, `source .venv/bin/activate` and `cp .env.example .env` in the backend directory. Keep existing environment files if you already have a configured checkout.
+
+### 2. Prepare Supabase and server settings
+
+Use a separate development project. Apply [schema.sql](backend/scripts/schema.sql) in its SQL editor. Review changes before applying them to a populated database. Configure [backend/.env](backend/.env.example) using the [settings definitions](backend/app/config.py).
+
+| Purpose | Settings |
+| --- | --- |
+| Database and identity | Set `SUPABASE_URL`, server-only `SUPABASE_KEY` and public `SUPABASE_ANON_KEY` for the same project. For direct PostgreSQL access use `DATABASE_URL` or `DATABASE_PASSWORD`. |
+| Signing | Generate separate random values for `JWT_SECRET` and `APPROVAL_SIGNING_SECRET`, each at least 32 characters. Clear unused example bearer credentials such as `AGENT_SECRET`. |
+| Local routing | Set `APP_ENVIRONMENT=development`, `AGENT_ARCHITECTURE_MODE=v2_all`, `API_PORT=8002` and allow `http://localhost:3003` in `CORS_ORIGINS`. |
+| Model access | The example uses `LLM_PROVIDER=bedrock`, `LLM_MODEL=deepseek.v3.2` and `AWS_REGION=us-east-1`. Configure AWS credentials with model access. For Vertex AI, select `vertex` and set the model, project, location and Google credentials. |
+| Knowledge and tracing | Configure `PINECONE_API_KEY`, `PINECONE_INDEX_NAME` and the desired `PINECONE_NAMESPACE`. Enable LangSmith only after reviewing the data sent to traces. |
+| Mail | Configure `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` and `SUPPORT_TEAM_EMAIL` for notifications. `EMAIL_TEST_RECIPIENT` is restricted to development and test. |
+
+Create a verified Supabase Auth user. For customer access, create a matching `customers` record with a linked `supabase_user_id` or an unlinked matching email. For staff, create an active `staff_accounts` record with the Auth UUID, email and role `agent` or `admin`. Seeding order data alone does not create Auth credentials.
+
+### 3. Configure the browser
+
+Create `frontend/.env.local` with the public values from the same project.
+
+```dotenv
+NEXT_PUBLIC_API_URL=http://localhost:8002
+NEXT_PUBLIC_WS_URL=ws://localhost:8002
+NEXT_PUBLIC_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=YOUR_PUBLIC_KEY
+```
+
+Keep service credentials, database passwords and signing keys out of `NEXT_PUBLIC_*`. Start with all `DEMO_*_PASSWORD` settings empty. The [demo endpoints](backend/app/demo_login.py) require a same-origin request with a configured server password. The hosted [Caddy configuration](Caddyfile) routes these requests. For local development on separate ports, use email and password sign-in.
+
+### 4. Start the API and frontend
+
+In the activated Python environment, from the repository root, run
+
+```powershell
 cd backend
-python -m app.outbox.standalone
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8002 --reload
 ```
 
----
+In a second terminal, from the repository root, run
 
-### 4. Running the Frontend
-
-```bash
+```powershell
 cd frontend
-npm install
 npm run dev
 ```
 
-Navigate to:
-- **Customer Chat UI**: [http://localhost:3000](http://localhost:3000)
-- **Agent Co-Pilot Dashboard**: [http://localhost:3000/agent](http://localhost:3000/agent)
-- **Tech Admin Settings**: [http://localhost:3000/admin](http://localhost:3000/admin)
+Open [chat](http://localhost:3003), [agent](http://localhost:3003/agent) or [admin](http://localhost:3003/admin). Check [API health](http://localhost:8002/health) and the [interactive API reference](http://localhost:8002/docs).
 
----
+### Optional data and workers
 
-## 🧪 Testing & Verification
+Run these commands from `backend/` with the virtual environment active.
 
-The repository contains an exhaustive test pyramid spanning unit, integration, concurrency, and browser E2E suites:
+| Task | Command and prerequisites |
+| --- | --- |
+| Check a disposable demo database | Set `DEMO_DATABASE_URL` to a loopback PostgreSQL database named `intellisupport_demo`. Run `python -m scripts.rebuild_demo --check-target`. See [target checks](backend/scripts/rebuild_demo.py). |
+| Seed retail demo records | With the schema installed on that local target, run `python -m scripts.seed_database`, then `python -m scripts.seed_database --verify`. The [seed script](backend/scripts/seed_database.py) compares an existing dataset. |
+| Index company policies | Edit [knowledge base Markdown](backend/knowledge_base/), run `python -m scripts.ingest_knowledge --dry-run`, then [ingest](backend/scripts/ingest_knowledge.py) with `python -m scripts.ingest_knowledge` against an isolated index. Set the reader namespace to the verified revision and restart. |
+| Process claim photos and credit | Run `python -m app.claim_photo_worker` with direct database access and the configured image providers. See [photo deployment options](DEPLOY.md) and [DINOv3 configuration](docker-compose.dinov3.yml). |
+| Dispatch notifications | Run `python -m app.outbox.standalone` with the database and email configuration. Use a controlled test recipient during development. |
 
-```text
-======================= Test Suite Coverage =======================
-• Unit & Architecture Tests:  940+ passed (deterministic, mock-isolated)
-• Live PostgreSQL Tests:      Dedicated PostgreSQL 15 concurrency & lock suite
-• Playwright Browser E2E:     16/16 browser scenarios passed
-• Evaluation Suite:           21 golden dataset evals
-===================================================================
+The refund poller runs inside the API lifespan. When both direct database settings are empty in an allowed configuration, the API logs that queue processing is unavailable and skips the poller. Production worker validation still applies.
+
+## Testing
+
+Use disposable data. The [CI workflow](.github/workflows/ci.yml) is the reference for tool versions, environment variables and fixture order.
+
+**Backend** — run from `backend/` with the virtual environment active.
+
+```powershell
+python -m pytest tests -q -m "not llm_eval and not requires_postgres"
 ```
 
-### Running Backend Tests
-```bash
-cd backend
-# Run deterministic unit and architectural suite
-python -m pytest tests/ -m "not requires_postgres and not llm_eval" -v
+For PostgreSQL integration tests, prepare an empty local database with [test roles](backend/scripts/test_roles.sql), [schema](backend/scripts/schema.sql) and [fixtures](backend/scripts/test_fixtures.sql), in that order. Set `TEST_POSTGRES_URL` to that database and run `python -m pytest tests -q -m "not llm_eval"`. CI uses PostgreSQL 16 for the backend job and PostgreSQL 15 for dedicated concurrency, idempotency, outbox and reconciliation checks.
+
+**Frontend** — run from `frontend/` with the development server stopped.
+
+```powershell
+npm run lint
+npm run build
+npm run test:unit
+npx playwright install chromium
+npm run test:e2e:mock
 ```
 
-### Running Real PostgreSQL Integration Tests
-Requires a running disposable PostgreSQL 15 instance:
-```bash
-cd backend
-$env:TEST_POSTGRES_URL="postgresql://postgres:postgres@localhost:5432/postgres"
-python -m pytest tests/test_*real*.py tests/test_postgres_concurrency_real.py -v
+The [mock browser suite](frontend/playwright.mock.config.js) covers desktop and mobile flows. The [live Bedrock evaluation](.github/workflows/llm-tests.yml) runs manually and requires model access.
+
+## Branch workflow
+
+| Permanent branch | Scope |
+| --- | --- |
+| `main` | Reviewed release history and the only automatic EC2 deployment source |
+| `dev/ai` | Agents, prompts, evaluation, LangSmith, company knowledge and vector retrieval |
+| `dev/backend` | FastAPI, Supabase, data model, mail, tickets and background workers |
+| `dev/frontend` | Chat, staff and admin interfaces, accessibility and browser tests |
+| `dev/infra` | AWS, Docker, Caddy, deployment and CI configuration |
+
+Sync the relevant development branch with `main`, commit the change and open a pull request into `main`. Review the complete diff, run checks and use a merge commit to preserve branch history. Keep the development branch for future work.
+
+## Deployment and health
+
+```mermaid
+flowchart LR
+    Dev[Development branch] --> PR[Pull request checks]
+    PR --> Main[Merge into main]
+    Main --> CI{All main checks pass?}
+    CI -->|Yes| EC2[EC2 deploys checked revision]
+    CI -->|Pending or failed| Hold[Keep previous release]
+    EC2 --> Health[Verify health and portals]
 ```
 
-### Running Playwright Browser E2E Tests
-```bash
-cd frontend
-npx playwright test
+GitHub Actions runs the checks. The hosted EC2 deployment timer watches `main` and deploys a passing revision. A new host needs its own deployment setup. Follow the [deployment guide](DEPLOY.md), [production environment template](.env.prod.example) and [Compose services](docker-compose.prod.yml).
+
+To compare the live revision with GitHub, run
+
+```powershell
+git ls-remote origin refs/heads/main
+Invoke-RestMethod https://csa.divyjain.me/health | Select-Object status, git_sha, supabase_connected, llm_provider, llm_model
 ```
 
----
+Check that `status` is `healthy` and `git_sha` matches the expected commit. Verify sign-in and dashboard requests separately. The health endpoint reports database connectivity and the configured model. It does not prove a model call, email delivery or refund settlement succeeded.
 
-## 🔄 Continuous Integration Pipeline
+## Further reading
 
-All pull requests and commits to `main` are validated by GitHub Actions across three parallel jobs:
+- [Architecture decisions](docs/DECISIONS.md) and [design records](docs/architecture/)
+- [Domain boundaries](docs/architecture/DOMAIN_BOUNDARIES.md) and [tool matrix](docs/architecture/AGENT_TOOL_MATRIX.md)
+- [Ticket lifecycle](docs/architecture/TICKET_LIFECYCLE.md) and [escalation policy](docs/architecture/ESCALATION_POLICY.md)
+- [Generated Graphify report](graphify-out/GRAPH_REPORT.md) for code navigation. Check the current source when generated output differs.
 
-1. **Frontend lint and production build**:
-   - Executes ESLint rules and builds the production Next.js 16 / React 19 bundle.
-2. **Backend unit and architecture checks**:
-   - Runs the complete 940+ offline test suite with deterministic LLM probe gating.
-3. **Real PostgreSQL Idempotency & Concurrency Tests**:
-   - Spawns a dedicated PostgreSQL 15 service container.
-   - Applies `schema.sql`, `test_fixtures.sql`, and `test_roles.sql`.
-   - Executes multi-threaded race condition tests, outbox drains, and row-level lock validations.
+## License
 
----
-
-## 📜 License & Acknowledgments
-
-Developed as a major engineering submission demonstrating advanced conversational multi-agent systems, reliable distributed state management, and production-grade AI security patterns.
+[MIT](LICENSE) © 2026 Divy Jain
