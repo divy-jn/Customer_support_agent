@@ -1,4 +1,4 @@
-"""Public sign-in for two fixed, explicitly enabled project demo accounts."""
+"""Public sign-in for fixed, explicitly enabled project demo accounts."""
 
 from typing import Literal
 
@@ -9,8 +9,12 @@ from app.config import settings
 from app.supabase_auth import verified_session
 
 router = APIRouter()
-Account = Literal["customer", "admin"]
-EMAILS = {"customer": "customer@csa.divyjain.me", "admin": "admin@csa.divyjain.me"}
+Account = Literal["customer", "agent", "admin"]
+EMAILS = {
+    "customer": "customer@csa.divyjain.me",
+    "agent": "agent@csa.divyjain.me",
+    "admin": "admin@csa.divyjain.me",
+}
 
 
 @router.post("/auth/test-login/{account}")
@@ -18,7 +22,11 @@ def demo_login(account: Account, request: Request, response: Response, x_test_lo
     if x_test_login != "1" or request.headers.get("sec-fetch-site") != "same-origin":
         raise HTTPException(403, "Use the sign-in page on this site.")
 
-    secret = settings.demo_customer_password if account == "customer" else settings.demo_admin_password
+    secret = {
+        "customer": settings.demo_customer_password,
+        "agent": settings.demo_agent_password,
+        "admin": settings.demo_admin_password,
+    }[account]
     password = secret.get_secret_value()
     if not password or not settings.supabase_anon_key:
         raise HTTPException(503, "Demo sign-in is not configured.")
