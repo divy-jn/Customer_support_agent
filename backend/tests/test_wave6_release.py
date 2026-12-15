@@ -209,7 +209,9 @@ async def test_transcript_is_available_after_exhaustion_and_flushes_again(monkey
     assert not writer._pending
 
 
-def test_application_limit_applies_across_routes(monkeypatch):
+# Each case exhausts its quota. The next case must start with a fresh budget.
+@pytest.mark.parametrize("first", ["/api/v1/dashboard/stats", "/health"])
+def test_application_limit_applies_across_routes(monkeypatch, first):
     monkeypatch.setattr(routes, "get_dashboard_stats", lambda: '{"total_tickets":0}')
     monkeypatch.setattr(settings, "agent_secret", "staff-test")
     from app import tools
@@ -218,14 +220,11 @@ def test_application_limit_applies_across_routes(monkeypatch):
     # Exercise the configured global limit while keeping this test's budget small.
     group, = limiter._application_limits or limiter._default_limits
     monkeypatch.setattr(group, "_LimitGroup__limit_provider", "2/minute")
-    limiter.reset()
-    try:
-        client = TestClient(app)
-        assert client.get("/api/v1/dashboard/stats", headers=headers).status_code == 200
-        assert client.get("/health", headers=headers).status_code == 200
-        assert client.get("/api/v1/dashboard/stats", headers=headers).status_code == 429
-    finally:
-        limiter.reset()
+    second = "/health" if first == "/api/v1/dashboard/stats" else "/api/v1/dashboard/stats"
+    client = TestClient(app)
+    assert client.get(first, headers=headers).status_code == 200
+    assert client.get(second, headers=headers).status_code == 200
+    assert client.get(first, headers=headers).status_code == 429
 
 
 @pytest.mark.parametrize("credential", ["AGENT_SECRET", "ADMIN_API_KEY"])

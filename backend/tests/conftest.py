@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import urllib.parse
 import pytest
 
@@ -97,6 +98,16 @@ def test_postgres_dsn():
     if not dsn:
         pytest.skip("Real PostgreSQL test database required (set TEST_POSTGRES_URL or TEST_DB_PASSWORD).")
     return dsn
+
+
+@pytest.fixture(autouse=True)
+def isolate_http_rate_limits():
+    """TestClient shares one address across tests. Keep limits within each test."""
+    from limits.storage import MemoryStorage
+
+    limiter = getattr(sys.modules.get("app.main"), "limiter", None)
+    if limiter is not None and isinstance(limiter._storage, MemoryStorage):
+        limiter.reset()
 
 
 @pytest.fixture(autouse=True)
