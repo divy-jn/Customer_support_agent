@@ -73,7 +73,7 @@ export function signOutIfCurrent(portal, token) {
 
 export async function signInDemo(account) {
   const session = await requestDemoLogin(account);
-  return saveSession(account === "admin" ? "staff" : "customer", session);
+  return saveSession(account === "customer" ? "customer" : "staff", session);
 }
 
 export async function signIn(portal, email, password) {
