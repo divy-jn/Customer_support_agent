@@ -175,7 +175,7 @@ DEMO = "/api/auth/test-login/"
 BROWSER = {"sec-fetch-site": "same-origin", "X-Test-Login": "1"}
 
 
-@pytest.mark.parametrize("account", ["customer", "admin"])
+@pytest.mark.parametrize("account", ["customer", "agent", "admin"])
 def test_one_click_demo_login(auth, monkeypatch, account):
     from app import demo_login as demo
     from pydantic import SecretStr
@@ -185,7 +185,8 @@ def test_one_click_demo_login(auth, monkeypatch, account):
     auth.user["email"] = email
     auth.rows["customers"].append({**CUSTOMER, "email": email, "supabase_user_id": auth.user["id"]})
     auth.rows["staff_accounts"].append({
-        "supabase_user_id": auth.user["id"], "role": "admin", "display_name": "Support", "is_active": True,
+        "supabase_user_id": auth.user["id"], "role": "agent" if account == "agent" else "admin",
+        "display_name": "Support", "is_active": True,
     })
     endpoint = DEMO + account
     post = Mock(side_effect=lambda *a, **kw: httpx.Response(
@@ -207,12 +208,13 @@ def test_one_click_demo_login(auth, monkeypatch, account):
         assert "set-cookie" not in result.headers
         assert result.headers["cache-control"] == "no-store"
         assert not any(v in result.text for v in ("rotated-test-secret", "fixture-password", "fresh"))
-    if account == "admin":
+    if account in ("admin", "agent"):
         staff = auth.rows["staff_accounts"][0]
-        staff["role"] = "agent"
+        staff["role"] = "agent" if account == "admin" else "admin"
         assert auth.client.post(endpoint, headers=BROWSER).status_code == 403
-        staff.update(role="admin", is_active=False)
+        staff.update(role=account, is_active=False)
         assert auth.client.post(endpoint, headers=BROWSER).status_code == 403
+        staff["is_active"] = True
     auth.user["email"] = "other@example.test"
     assert auth.client.post(endpoint, headers=BROWSER).status_code == 403
     post.side_effect = httpx.TimeoutException("upstream")
