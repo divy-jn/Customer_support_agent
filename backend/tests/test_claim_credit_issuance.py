@@ -166,7 +166,9 @@ def test_rollback_preserves_reservation_and_retry_issues(basket, test_postgres_d
     assert run_batch(dsn) == (1, 0)
 
 
-def test_month_end_expiry_uses_calendar_months(basket, test_postgres_dsn):
+@pytest.mark.parametrize("db_zone", ["UTC", "Asia/Kolkata"])
+def test_month_end_expiry_uses_calendar_months(basket, test_postgres_dsn, monkeypatch, db_zone):
+    monkeypatch.setenv("PGOPTIONS", f"-c timezone={db_zone}")
     dsn = test_postgres_dsn
     claim, _ = _accepted_300_50(dsn, basket)
     with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:

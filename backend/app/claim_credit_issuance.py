@@ -2,7 +2,7 @@
 
 import logging
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Literal, NamedTuple
 from uuid import UUID
@@ -52,7 +52,8 @@ def _issued(cur, claim_id: str, customer_id: int) -> CreditIssued | None:
     row = cur.fetchone()
     return CreditIssued(
         claim_id=row[0], acceptance_id=row[1], credit_reference=row[2],
-        currency=row[3], amount_inr=row[4], issued_at=row[5], expires_at=row[6],
+        currency=row[3], amount_inr=row[4],
+        issued_at=row[5].astimezone(timezone.utc), expires_at=row[6].astimezone(timezone.utc),
     ) if row else None
 
 
