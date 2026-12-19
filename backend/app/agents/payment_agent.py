@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.tools import get_payment_record
@@ -80,11 +81,20 @@ async def handle_payment_request(state: dict[str, Any]) -> dict[str, Any]:
                 "escalated": False,
             }
         status = record.get("status", "unknown")
+        amount_text = ""
+        currency = record.get("currency")
+        try:
+            amount = Decimal(str(record.get("amount")))
+            if (amount.is_finite() and amount > 0 and isinstance(currency, str)
+                    and re.fullmatch(r"[A-Z]{3}", currency)):
+                amount_text = f"Recorded amount: {currency} {amount:,.2f}. "
+        except InvalidOperation:
+            pass
         ws_with_tool = _update_payment_state(state.get("workflow_state"), "get_payment_record", raw)
         return {
             "response": (
                 f"I verified that the payment record for order #{order_id} is {status}. "
-                "This billing issue needs specialist review before any account changes."
+                f"{amount_text}This billing issue needs specialist review before any account changes."
             ),
             "tool_results": raw,
             "workflow_state": ws_with_tool,

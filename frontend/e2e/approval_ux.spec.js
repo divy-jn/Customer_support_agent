@@ -93,7 +93,7 @@ test.describe('Customer Approval UX, WebSocket Reconnection & Multi-Domain Chat'
 
     // Confirmation and cancellation controls are present and enabled
     const confirmBtn = card.locator('button:has-text("Confirm Refund Request")');
-    const cancelBtn = card.locator('button:text-is("Cancel")');
+    const cancelBtn = card.getByRole('button', { name: 'Cancel Refund Request' });
     await expect(confirmBtn).toBeVisible();
     await expect(confirmBtn).toBeEnabled();
     await expect(cancelBtn).toBeVisible();
@@ -151,7 +151,7 @@ test.describe('Customer Approval UX, WebSocket Reconnection & Multi-Domain Chat'
     await expect(card).toHaveAttribute('data-approval-action', 'cancel_order');
 
     // Click cancel button
-    const cancelBtn = card.locator('button:text-is("Cancel")');
+    const cancelBtn = card.getByRole('button', { name: 'Keep my order' });
     await cancelBtn.click();
 
     // Verify cancelled status is rendered
@@ -174,6 +174,36 @@ test.describe('Customer Approval UX, WebSocket Reconnection & Multi-Domain Chat'
   // ─────────────────────────────────────────────────────────────
   // Scenario 4 — Ambiguous affirmation after a domain switch
   // ─────────────────────────────────────────────────────────────
+  test('Cancellation requires a reason and a separate final confirmation across two tabs', async ({ page, context }) => {
+    await setupCustomerChat(page);
+    const second = await context.newPage();
+    await second.goto('/');
+    await expect(second.locator('header').getByText('Online')).toBeVisible();
+    await sendMessage(page, 'Please cancel order #1001');
+    await expect(second.getByText('Please cancel order #1001', { exact: true })).toBeVisible();
+    const review = second.getByRole('button', { name: 'Review cancellation' });
+    await expect(review).toBeDisabled();
+    await second.getByRole('combobox').selectOption('other');
+    const why = second.getByLabel('Tell us why');
+    await why.fill('   ');
+    await expect(review).toBeDisabled();
+    await why.fill('Moving home');
+    await review.click();
+    await expect(second.getByText('Cancel order #1001 for this reason?')).toBeVisible();
+    await expect(second.getByText(/Other.*Moving home/)).toBeVisible();
+    expect((await getBackendState(page)).cancellation_calls).toHaveLength(0);
+    await second.getByRole('button', { name: 'Confirm cancellation' }).click();
+    for (const tab of [page, second]) {
+      await expect(tab.locator('[data-approval-status="succeeded"]')).toBeVisible();
+    }
+    await second.close();
+    expect((await getBackendState(page)).cancellation_calls).toMatchObject([
+      { order_id: 1001, reason: 'other', explanation: 'Moving home' },
+    ]);
+    await sendMessage(page, 'Tell me about the warranty on the wireless earbuds');
+    await expect(page.getByText(/1-year manufacturer warranty/)).toBeVisible();
+  });
+
   test('Scenario 4: Ambiguous affirmation after domain switch prompts safe clarification, then executes once on explicit confirmation', async ({ page }) => {
     await setupCustomerChat(page);
 
@@ -192,7 +222,7 @@ test.describe('Customer Approval UX, WebSocket Reconnection & Multi-Domain Chat'
     const ambiguousCard = page.locator('[data-testid="approval-card"][data-approval-status="ambiguous"]');
     await expect(ambiguousCard).toBeVisible({ timeout: 12000 });
     await expect(ambiguousCard).toContainText('Ambiguous Request — Clarification Needed');
-    await expect(ambiguousCard).toContainText('Did you intend to confirm Refund Request for Order #4004?');
+    await expect(ambiguousCard).toContainText('Do you want to confirm Refund Request for Order #4004?');
 
     const stateMid = await getBackendState(page);
     expect(stateMid.refund_calls.length).toBe(0);
@@ -307,7 +337,7 @@ test.describe('Customer Approval UX, WebSocket Reconnection & Multi-Domain Chat'
 
     // 2. Accessible button names
     const confirmBtn = card.locator('button:has-text("Confirm Refund Request")');
-    const cancelBtn = card.locator('button:text-is("Cancel")');
+    const cancelBtn = card.getByRole('button', { name: 'Cancel Refund Request' });
     await expect(confirmBtn).toHaveAttribute('aria-label', /Confirm Refund Request for Order 4004/i);
     await expect(cancelBtn).toHaveAttribute('aria-label', /Cancel Refund Request/i);
 

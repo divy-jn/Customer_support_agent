@@ -45,6 +45,7 @@ class OrderStatus(str, Enum):
 
 
 class ApprovalStatus(str, Enum):
+    UNCERTAIN = "uncertain"
     PENDING = "pending"
     EXECUTING = "executing"
     SUCCEEDED = "succeeded"

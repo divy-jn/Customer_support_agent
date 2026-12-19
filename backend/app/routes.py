@@ -23,6 +23,7 @@ from app.claim_resolution_offer import router as claim_resolution_offer_router
 from app.claim_credit_issuance import router as claim_credit_issuance_router
 from app.claim_refund_reconciliation import add_staff_details
 from app.config import settings
+from app.cancellation import Cancellation
 from app.demo_login import router as test_account_router
 from app.supabase_auth import exchange_supabase_token
 
@@ -163,8 +164,9 @@ def list_tickets(limit: int = 50, offset: int = 0, status: TicketStatus = None, 
         raise HTTPException(status_code=400, detail="Invalid pagination parameters")
     result = get_all_tickets(limit=limit, offset=offset, status=status.value if status else None)
     data = json.loads(result)
-    if isinstance(data, list):
-        add_staff_details(data)
+    if not isinstance(data, list):
+        raise HTTPException(503, "Ticket directory is temporarily unavailable")
+    add_staff_details(data)
     return data
 
 
@@ -174,6 +176,8 @@ def get_ticket_detail(ticket_id: int, auth_user: dict = Depends(verify_any_token
     result = get_ticket(ticket_id)
     data = json.loads(result)
     if "error" in data:
+        if data.get("error_code") != "not_found" and data["error"] != f"Ticket #{ticket_id} not found":
+            raise HTTPException(503, "Ticket lookup is temporarily unavailable")
         raise HTTPException(status_code=404, detail=data["error"])
         
     # Enforce ownership: only the ticket owner or an agent can view it
@@ -243,6 +247,8 @@ def track_order_status(order_id: int, authenticated_customer_id: int = Depends(v
     data = json.loads(result)
     if "error" in data:
         err = data["error"]
+        if data.get("error_code") == "lookup_failed":
+            raise HTTPException(503, "Order lookup is temporarily unavailable")
         if "belong to you" in err:
             raise HTTPException(status_code=403, detail="Not authorized to track this order")
         raise HTTPException(status_code=404, detail=err)
@@ -252,13 +258,16 @@ def track_order_status(order_id: int, authenticated_customer_id: int = Depends(v
 
 @router.post("/orders/{order_id}/cancel")
 def cancel_order_endpoint(
+    cancellation: Cancellation,
     order_id: int, 
     _: bool = Depends(verify_agent_token),
     client_request_id: uuid.UUID = Header(..., alias="X-Client-Request-Id")
 ):
     """Cancel an active order."""
-    result = cancel_order(order_id, client_request_id=str(client_request_id))
+    result = cancel_order(order_id, client_request_id=str(client_request_id), **cancellation.model_dump())
     data = json.loads(result)
+    if data.get("uncertain"):
+        raise HTTPException(503, "Outcome unknown. Retry with the same request ID and reason.")
     if "error" in data:
         raise HTTPException(status_code=400, detail=data["error"])
     return data

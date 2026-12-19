@@ -278,7 +278,7 @@ async def db_plan_node(state: AgentState) -> dict:
     if action in HIGH_RISK_ACTIONS:
         # Build a human-readable confirmation message
         if action == "cancel_order":
-            confirm_msg = f"I'd like to cancel order #{params.get('order_id', '?')} for you. Shall I go ahead?"
+            confirm_msg = f"To cancel order #{params.get('order_id', '?')}, choose a reason below and review your choice before confirming."
         else:
             confirm_msg = f"I need your confirmation to perform: {action}. Proceed?"
 

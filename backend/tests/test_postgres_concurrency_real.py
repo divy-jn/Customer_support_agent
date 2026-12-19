@@ -300,7 +300,7 @@ class TestPostgresConcurrencyReal:
                     conn,
                     operation_type="cancel_order",
                     canonical_target=str(order_id),
-                    payload={"order_id": order_id, "reason": "Customer cancellation"},
+                    payload={"order_id": order_id, "reason": "mistake"},
                     customer_id=customer_id,
                     client_request_id=req_id,
                 )

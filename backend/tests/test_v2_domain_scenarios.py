@@ -197,7 +197,7 @@ class TestV2BusinessDomains:
         assert result["pending_approval"] is not None
         assert result["pending_approval"]["action"] == "cancel_order"
         assert result["pending_approval"]["params"] == {"order_id": 8841}
-        assert "Shall I go ahead?" in result["response"]
+        assert "choose a reason" in result["response"]
 
     @pytest.mark.asyncio
     @patch("app.agents.domain_graph.create_ticket", return_value='{"ticket_id": 5502}')

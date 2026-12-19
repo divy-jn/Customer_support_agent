@@ -184,6 +184,7 @@ function CustomerChat({ customerToken, endSession, startFresh }) {
             agent_name: msg.agent_name || (msg.human_agent ? "Support Agent" : "Adi"),
             human_agent: msg.human_agent,
             message_id: msg.message_id,
+            client_request_id: msg.client_request_id,
             status: msg.role === "customer" ? "delivered" : undefined,
             approval: msg.approval || null,
           })), earlyReplies));
@@ -218,6 +219,14 @@ function CustomerChat({ customerToken, endSession, startFresh }) {
         // Auto-clear typing indicator after 120s as a safety net
         if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
         typingTimeoutRef.current = setTimeout(() => setIsTyping(false), 120000);
+      } else if (data.type === "customer_message") {
+        const entry = {
+          role: "customer", content: data.message, timestamp: data.timestamp,
+          client_request_id: data.client_request_id, status: "delivered",
+        };
+        repliesBeforeHistory?.push(entry);
+        setMessages((prev) => prev.some((msg) => msg.client_request_id === entry.client_request_id)
+          ? prev : [...prev, entry]);
       } else if (data.type === "human_message") {
         setIsTyping(false);
         if (typingTimeoutRef.current) { clearTimeout(typingTimeoutRef.current); typingTimeoutRef.current = null; }
@@ -227,17 +236,14 @@ function CustomerChat({ customerToken, endSession, startFresh }) {
       } else if (data.type === "agent_response") {
         setIsTyping(false);
         if (typingTimeoutRef.current) { clearTimeout(typingTimeoutRef.current); typingTimeoutRef.current = null; }
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: "agent",
-            content: data.message,
-            agent_name: data.agent_name || "Adi",
-            timestamp: data.timestamp,
-            status: "delivered",
-            approval: data.approval || null,
-          },
-        ]);
+        const reply = {
+          role: "agent", content: data.message, message_id: data.message_id,
+          agent_name: data.agent_name || "Adi", timestamp: data.timestamp,
+          status: "delivered", approval: data.approval || null,
+        };
+        repliesBeforeHistory?.push(reply);
+        setMessages((prev) => data.message_id && prev.some((m) => m.message_id === data.message_id)
+          ? prev : [...prev, reply]);
       } else if (data.type === "error") {
         setIsTyping(false);
         if (typingTimeoutRef.current) { clearTimeout(typingTimeoutRef.current); typingTimeoutRef.current = null; }
@@ -381,38 +387,19 @@ function CustomerChat({ customerToken, endSession, startFresh }) {
   };
 
   // ── Approval Action Handler ──
-  const handleApprovalAction = (action, orderId, isConfirm) => {
+  const handleApprovalAction = (approval, confirm, details = {}) => {
     const socket = getOpenSocket();
-    if (!socket) return;
-    const reqId = nextReqIdRef.current;
-    nextReqIdRef.current = crypto.randomUUID();
-
-    let msgText = "";
-    if (isConfirm) {
-      if (action === "cancel_order") {
-        msgText = `Yes, please cancel order #${orderId}`;
-      } else if (action === "process_refund") {
-        msgText = `Yes, please process refund for order #${orderId}`;
-      } else {
-        msgText = `Yes, proceed with ${action}`;
-      }
-    } else {
-      if (action === "cancel_order") {
-        msgText = `No, do not cancel order #${orderId}`;
-      } else if (action === "process_refund") {
-        msgText = `No, do not refund order #${orderId}`;
-      } else {
-        msgText = `No, cancel this action`;
-      }
-    }
-
-    setMessages((prev) => [
-      ...prev,
-      { role: "customer", content: msgText, timestamp: new Date().toISOString(), status: "sent", client_request_id: reqId },
-    ]);
-    socket.send(
-      JSON.stringify({ message: msgText, customer_id: identifiedCustomer?.id, client_request_id: reqId })
-    );
+    if (!socket || !approval.approval_id || !approval.params?.order_id) return;
+    socket.send(JSON.stringify({
+      type: "approval_response",
+      decision: confirm ? "confirm" : "reject",
+      approval_id: approval.approval_id,
+      action: approval.action,
+      order_id: approval.params.order_id,
+      client_request_id: crypto.randomUUID(),
+      ...details,
+    }));
+    setIsTyping(true);
     setAutoScroll(true);
   };
 
@@ -612,7 +599,7 @@ function CustomerChat({ customerToken, endSession, startFresh }) {
                         <ApprovalCard
                           approval={msg.approval}
                           onAction={handleApprovalAction}
-                          isLatest={isConnected && i === messages.length - 1}
+                          isLatest={isConnected && !isTyping && i === messages.length - 1}
                         />
                       )}
                     </div>

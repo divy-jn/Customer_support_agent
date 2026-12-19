@@ -96,7 +96,7 @@ class TestPhase2Security:
         headers = {"Authorization": f"Bearer {agent_token}"}
         
         # Missing header
-        resp1 = client.post("/api/v1/orders/123/cancel", headers=headers)
+        resp1 = client.post("/api/v1/orders/123/cancel", headers=headers, json={"reason": "mistake"})
         assert resp1.status_code == 422 # FastAPI missing header validation
         
         resp2 = client.post("/api/v1/orders/123/refund", headers=headers)
@@ -110,7 +110,7 @@ class TestPhase2Security:
         
         # Mock the underlying tools
         mock_cancel = mocker.patch("app.routes.cancel_order", return_value='{"status": "success"}')
-        resp = client.post("/api/v1/orders/123/cancel", headers=headers)
+        resp = client.post("/api/v1/orders/123/cancel", headers=headers, json={"reason": "mistake"})
         
         assert resp.status_code == 200
         mock_cancel.assert_called_once()
@@ -134,7 +134,7 @@ class TestOrderMutationCustomerIdPropagation:
         mock_supabase.rpc.return_value.execute.return_value = mock_rpc_exec
         
         req_id = str(uuid.uuid4())
-        res_str = cancel_order(order_id=101, customer_id=None, client_request_id=req_id)
+        res_str = cancel_order(reason="mistake", order_id=101, customer_id=None, client_request_id=req_id)
         res = json.loads(res_str)
         assert res.get("status") == "success"
         
@@ -155,7 +155,7 @@ class TestOrderMutationCustomerIdPropagation:
         mock_supabase.rpc.return_value.execute.return_value = mock_rpc_exec
         
         req_id = str(uuid.uuid4())
-        res_str = cancel_order(order_id=101, customer_id=42, client_request_id=req_id)
+        res_str = cancel_order(reason="mistake", order_id=101, customer_id=42, client_request_id=req_id)
         res = json.loads(res_str)
         assert res.get("status") == "success"
         

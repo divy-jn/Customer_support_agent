@@ -222,19 +222,22 @@ def track_order(order_id: int, customer_id: int | None = None) -> str:
 
 @mcp.tool()
 @staff_only
-def cancel_order(order_id: int, client_request_id: str | None = None, customer_id: int | None = None) -> str:
+def cancel_order(order_id: int, reason: str, explanation: str | None = None, client_request_id: str | None = None, customer_id: int | None = None) -> str:
     """
     Cancel an active order before it ships.
 
     Args:
         order_id: The numeric ID of the order to cancel.
+        reason: mistake, price, delay, address, change_item, payment, not_needed or other.
+        explanation: Required only for other, up to 300 characters.
         customer_id: Optional numeric ID of the customer for ownership verification.
     """
     from app import tools
 
     if not client_request_id or not client_request_id.strip():
         return json.dumps({"error": "client_request_id is required for mutating operations"})
-    return tools.cancel_order(order_id, client_request_id=client_request_id, customer_id=customer_id)
+    return tools.cancel_order(order_id, client_request_id=client_request_id, customer_id=customer_id,
+                              reason=reason, explanation=explanation)
 
 
 @mcp.tool()

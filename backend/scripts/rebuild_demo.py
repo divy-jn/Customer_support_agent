@@ -69,6 +69,7 @@ APP_TABLES = (
     "payment_compensation_allocations",
     "payment_compensation_records",
     "payment_records",
+    "order_cancellation_reasons",
     "order_items",
     "orders",
     "products",

@@ -562,7 +562,15 @@ class TestIdempotency:
 
 
 @pytest.mark.asyncio
-async def test_v2_pending_approval_executes_with_confirmation_request_id(monkeypatch):
+@pytest.mark.parametrize("reply", [
+    "Where is order #123?", "How long would it take to cancel an order?",
+    "Yes, cancel order #456", "What is the status of order #1234?",
+    "Yes, please cancel order #123", "yes", "What payment methods do you accept?",
+    {"reason": "mistake", "order_id": 456}, {"approval_id": "stale", "reason": "mistake"},
+    {}, {"reason": "other", "explanation": "   "}, {"reason": "invented"},
+    {"reason": "mistake"}, {"reason": "other", "explanation": "Moving home"},
+])
+async def test_v2_pending_approval_requires_bound_decision(monkeypatch, reply):
     import uuid
     from types import SimpleNamespace
     from app.models import EscalationLifecycleStatus
@@ -570,6 +578,7 @@ async def test_v2_pending_approval_executes_with_confirmation_request_id(monkeyp
     from app.websocket.chat_handler import handle_customer_ws, session_store
     from app.agents.approval_service import create_pending_approval, ApprovalExecutionResult, ApprovalStatus
 
+    monkeypatch.setattr("app.websocket.rate_limiter.consume_customer_message", AsyncMock(return_value=True))
     session_id = f"approval_{uuid.uuid4().hex}"
     first_request_id = str(uuid.uuid4())
     approval_request_id = str(uuid.uuid4())
@@ -634,9 +643,13 @@ async def test_v2_pending_approval_executes_with_confirmation_request_id(monkeyp
             })
 
     websocket = AsyncMock()
+    event = {"message": reply} if isinstance(reply, str) else {
+        "type": "approval_response", "decision": "confirm", "action": "cancel_order",
+        "approval_id": pending["approval_id"], "order_id": 123, **reply,
+    }
     websocket.receive_text.side_effect = [
         json.dumps({"message": "Cancel order 123", "client_request_id": first_request_id}),
-        json.dumps({"message": "yes", "client_request_id": approval_request_id}),
+        json.dumps({**event, "client_request_id": approval_request_id}),
         RuntimeError("disconnect"),
     ]
 
@@ -649,7 +662,7 @@ async def test_v2_pending_approval_executes_with_confirmation_request_id(monkeyp
     monkeypatch.setattr("app.websocket.chat_handler.manager.connect_customer", AsyncMock())
     monkeypatch.setattr("app.websocket.chat_handler.manager.send_personal_message", AsyncMock())
     monkeypatch.setattr("app.websocket.chat_handler.manager.broadcast_to_agents", AsyncMock())
-    monkeypatch.setattr("app.websocket.chat_handler.manager.disconnect_customer", AsyncMock())
+    monkeypatch.setattr("app.websocket.chat_handler.manager.disconnect_customer", lambda *_: None)
     monkeypatch.setattr(
         "app.persistence.escalation.ensure_durable_escalation_state",
         lambda *_args, **_kwargs: EscalationLifecycleStatus.NONE,
@@ -669,8 +682,13 @@ async def test_v2_pending_approval_executes_with_confirmation_request_id(monkeyp
 
     await handle_customer_ws(websocket, session_id=session_id, authenticated_customer_id=7)
 
+    if reply not in ({"reason": "mistake"}, {"reason": "other", "explanation": "Moving home"}):
+        execute.assert_not_awaited()
+        assert session["pending_approval"]["status"] == "pending"
+        return
     execute.assert_awaited_once()
     call_kwargs = execute.await_args.kwargs
+    assert call_kwargs["cancellation"]["reason"] == reply["reason"]
     assert call_kwargs["authenticated_customer_id"] == 7
     assert call_kwargs["session_id"] == session_id
     assert "pending_approval" not in session

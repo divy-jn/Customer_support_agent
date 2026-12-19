@@ -18,6 +18,7 @@ Verifies:
 12. Ambiguous multi-domain requests safely ask clarification without executing mutations or falling back to legacy.
 """
 
+from tests.approval_events import decision_event
 import asyncio
 import json
 import uuid
@@ -594,7 +595,7 @@ class TestPendingApprovalCrossDomainSafety:
             agent_msgs = [m for m in sent_messages if m.get("type") == "agent_response"]
             assert len(agent_msgs) == 1
             assert "pending refund request for order #9001" in agent_msgs[0]["message"]
-            assert "previous discussion" in agent_msgs[0]["message"]
+            assert "Use the buttons" in agent_msgs[0]["message"]
 
             # INVARIANT: Approval must remain pending in persistence
             saved_session = await session_store.get_session(session_id)
@@ -650,7 +651,7 @@ class TestPendingApprovalCrossDomainSafety:
 
         mock_ws = AsyncMock()
         mock_ws.receive_text.side_effect = [
-            json.dumps({"type": "message", "message": "Yes, please refund order 9001", "client_request_id": "req-expl-1"}),
+            json.dumps(decision_event(approval, "req-expl-1")),
             asyncio.CancelledError(),
         ]
 
@@ -708,7 +709,7 @@ class TestPendingApprovalCrossDomainSafety:
 
         mock_ws = AsyncMock()
         mock_ws.receive_text.side_effect = [
-            json.dumps({"type": "message", "message": "yes", "client_request_id": "req-iso-1"}),
+            json.dumps(decision_event(approval, "req-iso-1")),
             asyncio.CancelledError(),
         ]
 
@@ -823,13 +824,13 @@ class TestConcurrencyAndMetadataResilience:
 
         mock_ws_1 = AsyncMock()
         mock_ws_1.receive_text.side_effect = [
-            json.dumps({"type": "message", "message": "yes", "client_request_id": "req-conc-1"}),
+            json.dumps(decision_event(approval, "req-conc-1")),
             asyncio.CancelledError(),
         ]
 
         mock_ws_2 = AsyncMock()
         mock_ws_2.receive_text.side_effect = [
-            json.dumps({"type": "message", "message": "yes", "client_request_id": "req-conc-2"}),
+            json.dumps(decision_event(approval, "req-conc-2")),
             asyncio.CancelledError(),
         ]
 
@@ -847,7 +848,9 @@ class TestConcurrencyAndMetadataResilience:
         assert any("successfully cancelled" in m.get("message", "") for m in sent_messages)
 
         # The concurrent connection received already_claimed or already completed message
-        assert any("already" in m.get("message", "").lower() for m in sent_messages)
+        replies = sent_messages + [event.args[0] for socket in (mock_ws_1, mock_ws_2)
+                                   for event in socket.send_json.await_args_list]
+        assert any("already" in m.get("message", "").lower() for m in replies)
 
     def test_stale_or_missing_suspended_domains_metadata_handled_gracefully(self):
         """WorkflowState correctly handles legacy dictionaries missing suspended_domains or resumed_domain."""
@@ -1022,7 +1025,7 @@ class TestExactMatrixScenariosAndApprovalHardening:
 
         mock_ws = AsyncMock()
         mock_ws.receive_text.side_effect = [
-            json.dumps({"type": "message", "message": "Yes, go ahead and refund order 4004", "client_request_id": "req-scen8-1"}),
+            json.dumps(decision_event(approval, "req-scen8-1")),
             asyncio.CancelledError(),
         ]
 
@@ -1110,7 +1113,7 @@ class TestExactMatrixScenariosAndApprovalHardening:
 
         mock_ws_2 = AsyncMock()
         mock_ws_2.receive_text.side_effect = [
-            json.dumps({"type": "message", "message": "Please cancel order 5005", "client_request_id": "req-scen9-2"}),
+            json.dumps(decision_event(approval, "req-scen9-2")),
             asyncio.CancelledError(),
         ]
 
@@ -1224,7 +1227,7 @@ class TestExactMatrixScenariosAndApprovalHardening:
 
         mock_ws = AsyncMock()
         mock_ws.receive_text.side_effect = [
-            json.dumps({"type": "message", "message": "yes", "client_request_id": "req-tamp-1"}),
+            json.dumps(decision_event(approval, "req-tamp-1")),
             asyncio.CancelledError(),
         ]
 

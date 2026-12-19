@@ -13,6 +13,7 @@ Exercises the exact 8 scenarios required by PROMPT 10:
 All mutations are mocked to ensure zero real destructive operations occur.
 """
 
+from tests.approval_events import decision_event
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
@@ -307,11 +308,7 @@ def test_scenario_2_explicit_confirmation(mock_ensure_state, mock_process_refund
         ws.receive_json()  # welcome
 
         req_id = str(uuid.uuid4())
-        ws.send_json({
-            "message": "Yes, please process refund for order #4004",
-            "customer_id": 1,
-            "client_request_id": req_id,
-        })
+        ws.send_json(decision_event(pending, req_id))
 
         # 1. First message: executing indicator
         exec_msg = read_next_agent_response(ws)
@@ -459,11 +456,7 @@ def test_scenario_4_explicit_confirmation_after_domain_switch(mock_ensure_state,
         ws.receive_json()  # welcome
 
         # Explicit confirmation referencing order #4004
-        ws.send_json({
-            "message": "Yes, please refund order #4004",
-            "customer_id": 1,
-            "client_request_id": str(uuid.uuid4()),
-        })
+        ws.send_json(decision_event(pending, str(uuid.uuid4())))
 
         exec_msg = read_next_agent_response(ws)
         assert exec_msg["approval"]["status"] == "executing"
@@ -475,11 +468,7 @@ def test_scenario_4_explicit_confirmation_after_domain_switch(mock_ensure_state,
         assert mock_process_refund.call_count == 1
 
         # Duplicate confirmation on same completed action
-        ws.send_json({
-            "message": "Yes, please refund order #4004",
-            "customer_id": 1,
-            "client_request_id": str(uuid.uuid4()),
-        })
+        ws.send_json(decision_event(pending, str(uuid.uuid4())))
 
         # Since pending_approval is cleared, backend does not re-execute mutation tool
         # Verify mutation tool was NOT called a second time
@@ -622,11 +611,7 @@ def test_scenario_6_failed_and_uncertain_outcomes(mock_ensure_state, mock_execut
     with client.websocket_connect(f"/ws/chat/{session_id}?token={token}") as ws:
         ws.receive_json()  # welcome
 
-        ws.send_json({
-            "message": "Yes, please process refund for order #4004",
-            "customer_id": 1,
-            "client_request_id": str(uuid.uuid4()),
-        })
+        ws.send_json(decision_event(pending, str(uuid.uuid4())))
 
         read_next_agent_response(ws)  # executing
         fail_msg = read_next_agent_response(ws)
@@ -680,17 +665,14 @@ def test_scenario_6_uncertain_outcome(mock_ensure_state, mock_execute):
     with client.websocket_connect(f"/ws/chat/{session_id}?token={token}") as ws:
         ws.receive_json()  # welcome
 
-        ws.send_json({
-            "message": "Yes, please process refund for order #4004",
-            "customer_id": 1,
-            "client_request_id": str(uuid.uuid4()),
-        })
+        ws.send_json(decision_event(pending, str(uuid.uuid4())))
 
         read_next_agent_response(ws)  # executing
         unc_msg = read_next_agent_response(ws)
 
         assert unc_msg["approval"]["status"] == "uncertain"
-        assert unc_msg["approval"]["authoritative"] is True
+        assert unc_msg["approval"]["authoritative"] is False
+        assert unc_msg["approval"]["operation_key"] == str(pending.operation_key)
         assert unc_msg["approval"]["error"] == "Timeout waiting for ledger response"
 
 
@@ -724,11 +706,7 @@ def test_scenario_6_tampered_signature_and_expired(mock_ensure_state):
     client = TestClient(app)
     with client.websocket_connect(f"/ws/chat/{session_id_tamper}?token={token}") as ws:
         ws.receive_json()
-        ws.send_json({
-            "message": "Yes, please process refund for order #4004",
-            "customer_id": 1,
-            "client_request_id": str(uuid.uuid4()),
-        })
+        ws.send_json(decision_event(pending, str(uuid.uuid4())))
         resp = read_next_agent_response(ws)
         assert resp["approval"]["status"] == "failed"
         assert "signature mismatch or tampering" in resp["message"].lower()
@@ -755,11 +733,7 @@ def test_scenario_6_tampered_signature_and_expired(mock_ensure_state):
 
     with client.websocket_connect(f"/ws/chat/{session_id_expired}?token={token}") as ws:
         ws.receive_json()
-        ws.send_json({
-            "message": "Yes, please process refund for order #4004",
-            "customer_id": 1,
-            "client_request_id": str(uuid.uuid4()),
-        })
+        ws.send_json(decision_event(expired_pending, str(uuid.uuid4())))
         resp = read_next_agent_response(ws)
         assert resp["approval"]["status"] == "expired"
         assert "expired" in resp["message"].lower()
@@ -819,11 +793,7 @@ def test_scenario_7_websocket_disconnect_reconnect_persistence(mock_ensure_state
     # 2. Reconnect on new websocket with same session
     with client.websocket_connect(f"/ws/chat/{session_id}?token={token}") as ws2:
         ws2.receive_json()  # welcome
-        ws2.send_json({
-            "message": "Yes, please process refund for order #4004",
-            "customer_id": 1,
-            "client_request_id": str(uuid.uuid4()),
-        })
+        ws2.send_json(decision_event(pending, str(uuid.uuid4())))
 
         read_next_agent_response(ws2)  # executing
         success_msg = read_next_agent_response(ws2)
@@ -873,11 +843,7 @@ def test_scenario_8_explicit_rejection_cancellation(mock_ensure_state, mock_canc
         ws.receive_json()  # welcome
 
         # Customer sends explicit rejection
-        ws.send_json({
-            "message": "No, cancel this action",
-            "customer_id": 1,
-            "client_request_id": str(uuid.uuid4()),
-        })
+        ws.send_json(decision_event(pending, str(uuid.uuid4()), "reject"))
 
         resp = read_next_agent_response(ws)
         assert resp["approval"]["status"] == "cancelled"

@@ -207,3 +207,10 @@ def ensure_test_postgres_baseline():
     except Exception:
         # Ignore if tables are not yet created or connection is transient
         pass
+
+
+@pytest.fixture(autouse=True)
+def isolated_approval_recovery(tmp_path, monkeypatch):
+    from app import approval_recovery
+    from types import SimpleNamespace
+    monkeypatch.setattr(approval_recovery, "settings", SimpleNamespace(transcript_spool_path=tmp_path / "test.json"))

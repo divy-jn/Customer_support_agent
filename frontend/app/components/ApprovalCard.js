@@ -1,5 +1,79 @@
 "use client";
 
+import { useState } from "react";
+
+const reasons = {
+  mistake: "Ordered by mistake",
+  price: "Found a better price",
+  delay: "Delivery is taking too long",
+  address: "Wrong delivery address",
+  change_item: "I want a different item",
+  payment: "Payment issue",
+  not_needed: "I no longer need it",
+  other: "Other",
+};
+
+function CancellationDecision({ approval, onAction, disabled }) {
+  const [reason, setReason] = useState("");
+  const [explanation, setExplanation] = useState("");
+  const [review, setReview] = useState(false);
+  const orderId = approval.params.order_id;
+  const details = reason === "other" ? { reason, explanation: explanation.trim() } : { reason };
+  const valid = reason && (reason !== "other" || details.explanation.length > 0);
+  const field = "mt-1 block w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2";
+  const primary = "ui-button ui-button-primary min-h-10 px-3 py-2 text-xs";
+  const secondary = "ui-button ui-button-secondary min-h-10 px-3 py-2 text-xs";
+
+  return (
+    <fieldset disabled={disabled} className="min-w-0 space-y-3 rounded-xl border border-[var(--border-subtle)] p-4 disabled:opacity-60">
+      <legend className="px-1 font-semibold">
+        {review ? "Confirm cancellation" : "Cancel order"} #{orderId}
+      </legend>
+      {review ? (
+        <div aria-live="polite" className="space-y-2">
+          <p>Cancel order #{orderId} for this reason?</p>
+          <p className="break-words font-medium">{reasons[reason]}{details.explanation && " — " + details.explanation}</p>
+          <p className="text-xs">Once cancelled, this order cannot be restored here.</p>
+        </div>
+      ) : (
+        <>
+          <label className="block">
+            Why are you cancelling?
+            <select required value={reason} onChange={(e) => setReason(e.target.value)} className={field}>
+              <option value="" disabled>Choose a reason</option>
+              {Object.entries(reasons).map(([id, text]) => <option key={id} value={id}>{text}</option>)}
+            </select>
+          </label>
+          {reason === "other" && (
+            <label className="block">
+              Tell us why
+              <textarea required maxLength={300} rows={3} className={field} value={explanation}
+                onChange={(e) => setExplanation(e.target.value)} placeholder="Leave out personal and payment details" />
+            </label>
+          )}
+          {["address", "change_item", "payment"].includes(reason) && (
+            <p className="text-xs">You can keep this order and ask support to check your options first.</p>
+          )}
+          {reason === "delay" && <p className="text-xs">You can keep this order and check tracking first.</p>}
+        </>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {review ? (
+          <>
+            <button type="button" className={primary} disabled={!valid}
+              onClick={() => onAction(approval, true, details)}>Confirm cancellation</button>
+            <button type="button" className={secondary} onClick={() => setReview(false)}>Back</button>
+          </>
+        ) : (
+          <button type="button" className={primary} disabled={!valid}
+            onClick={() => setReview(true)}>Review cancellation</button>
+        )}
+        <button type="button" className={secondary} onClick={() => onAction(approval, false)}>Keep my order</button>
+      </div>
+    </fieldset>
+  );
+}
+
 /**
  * Accessible, structured Customer Approval Card.
  *
@@ -39,8 +113,10 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
       data-approval-action={action}
       data-approval-order={orderId}
     >
-      {/* ── 1. PENDING PROPOSAL ── */}
-      {status === "pending" && (
+      {action === "cancel_order" && ["pending", "ambiguous"].includes(status) && (
+        <CancellationDecision key={approval.approval_id} approval={approval} onAction={onAction} disabled={!isLatest} />
+      )}
+      {status === "pending" && action !== "cancel_order" && (
         <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] border-l-2 border-l-[var(--warning)] bg-[var(--bg-elevated)] p-3.5 shadow-[var(--shadow-float)]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-[var(--text-primary)]">
@@ -60,7 +136,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
             <button
               type="button"
               disabled={!isLatest}
-              onClick={() => onAction && onAction(action, orderId, true)}
+              onClick={() => onAction && onAction(approval, true)}
               aria-label={`Confirm ${actionTitle} for Order ${orderId}`}
               className="ui-button ui-button-primary min-h-10 px-3 py-2 text-xs"
             >
@@ -69,7 +145,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
             <button
               type="button"
               disabled={!isLatest}
-              onClick={() => onAction && onAction(action, orderId, false)}
+              onClick={() => onAction && onAction(approval, false)}
               aria-label={`Cancel ${actionTitle}`}
               className="ui-button ui-button-secondary min-h-10 px-3 py-2 text-xs"
             >
@@ -79,8 +155,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
         </div>
       )}
 
-      {/* ── 2. AMBIGUOUS AFFIRMATION (CLARIFICATION) ── */}
-      {status === "ambiguous" && (
+      {status === "ambiguous" && action !== "cancel_order" && (
         <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] border-l-2 border-l-[var(--warning)] bg-[var(--bg-elevated)] p-3.5 shadow-[var(--shadow-float)]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-[var(--text-primary)]">
@@ -93,13 +168,13 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
             )}
           </div>
           <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-            Your recent response was ambiguous because of a context switch. Did you intend to confirm {actionTitle} for Order #{orderId}?
+            Do you want to confirm {actionTitle} for Order #{orderId}?
           </p>
           <div className="flex flex-wrap gap-2 pt-1">
             <button
               type="button"
               disabled={!isLatest}
-              onClick={() => onAction && onAction(action, orderId, true)}
+              onClick={() => onAction && onAction(approval, true)}
               aria-label={`Explicitly confirm ${actionTitle} for Order ${orderId}`}
               className="ui-button ui-button-primary min-h-10 px-3 py-2 text-xs"
             >
@@ -108,7 +183,7 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
             <button
               type="button"
               disabled={!isLatest}
-              onClick={() => onAction && onAction(action, orderId, false)}
+              onClick={() => onAction && onAction(approval, false)}
               aria-label={`Cancel ${actionTitle}`}
               className="ui-button ui-button-secondary min-h-10 px-3 py-2 text-xs"
             >
@@ -118,7 +193,6 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
         </div>
       )}
 
-      {/* ── 3. EXECUTING WITH AUTHORITATIVE BACKEND ── */}
       {status === "executing" && (
         <div className="flex items-center gap-2.5 rounded-xl border border-[var(--status-info-border)] bg-[var(--status-info-bg)] p-3 text-[var(--status-info-ink)]">
           <span aria-hidden="true" className="size-4 shrink-0 animate-spin rounded-full border-2 border-[var(--status-info-border)] border-t-[var(--status-info-ink)]" />
@@ -128,7 +202,6 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
         </div>
       )}
 
-      {/* ── 4. AUTHORITATIVE SUCCESS ── */}
       {status === "succeeded" && authoritative && (
         <div className="space-y-1 rounded-xl border border-[var(--status-success-border)] bg-[var(--status-success-bg)] p-3 text-[var(--status-success-ink)]">
           <div className="flex items-center gap-1.5 font-semibold">
@@ -147,7 +220,6 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
         </div>
       )}
 
-      {/* ── 5. FAILURE ── */}
       {status === "failed" && (
         <div className="space-y-1 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] p-3 text-[var(--status-danger-ink)]">
           <div className="flex items-center gap-1.5 font-semibold">
@@ -159,7 +231,6 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
         </div>
       )}
 
-      {/* ── 6. UNCERTAIN OUTCOME ── */}
       {status === "uncertain" && (
         <div className="space-y-1 rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-3 text-[var(--status-warning-ink)]">
           <div className="font-semibold">
@@ -171,21 +242,24 @@ export default function ApprovalCard({ approval, onAction, isLatest = true }) {
         </div>
       )}
 
-      {/* ── 7. EXPIRED ── */}
+      {status === "review" && (
+        <div role="status" className="rounded-xl bg-[var(--bg-elevated)] p-3">
+          Waiting for a support specialist to verify order #{orderId}.
+        </div>
+      )}
+
       {status === "expired" && (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
           Approval request expired. Please ask again if still required.
         </div>
       )}
 
-      {/* ── 8. CANCELLED / REJECTED ── */}
       {status === "cancelled" && (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
           Action cancelled by user.
         </div>
       )}
 
-      {/* ── 9. ALREADY CLAIMED ── */}
       {status === "already_claimed" && (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
           Action already claimed or completed.

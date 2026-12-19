@@ -54,3 +54,10 @@ test("closing a socket detaches all handlers before close can invoke them", () =
   closeTranscriptSocket(socket);
   assert.equal(socket.readyState, 2);
 });
+
+test("reconnect deduplicates customer echoes and agent replies by ID, preserving repeated text", () => {
+  const customer = { role: "customer", content: "Hello", client_request_id: "a" };
+  const agent = { role: "agent", content: "Hi", message_id: "b" };
+  const next = { ...customer, client_request_id: "c" };
+  assert.deepEqual(mergeTranscript([customer, agent], [customer, agent, next]), [customer, agent, next]);
+});

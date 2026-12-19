@@ -42,15 +42,22 @@ Security is paramount in a multi-tenant system.
 ### Q: How do you prevent cross-customer data leakage?
 **A:** The fundamental rule is: **Never trust the LLM with identity**. The LLM operates in an untrusted context. When the LLM says "Fetch order #1234 for customer #5", the backend interception layer (`_execute_tool` in `graph.py`) forcefully overwrites `customer_id = 5` with the `customer_id` extracted from the JWT. 
 
-### Q: How does the High-Risk Approval Flow work?
-**A:** Destructive actions (like `cancel_order`) must not be autonomous.
-1. When the LLM selects the `cancel_order` tool, the `db_plan_node` detects the action is in the `HIGH_RISK_ACTIONS` set.
-2. Instead of executing it, it returns a `pending_approval` state object and asks the user for confirmation.
-3. LangGraph pauses.
-4. When the user replies "Yes", the backend detects the pending state, routes the execution to `db_execute_node`, verifies the `customer_id` again, and finally executes the SQL mutation.
+### How does cancellation approval work?
 
-### Q: What happens if the WebSocket disconnects?
-**A:** The frontend is designed to automatically reconnect. The backend persists the entire conversation transcript to Supabase under a unique `session_id`. Upon reconnection, the backend fetches the `session_id` and restores the chat history, making disconnects entirely transparent to the user.
+1. The server creates a signed proposal bound to an order, a customer, a session, an operation key and an expiry.
+2. The customer selects a reason, reviews the order number and confirms. Typing “yes” only brings the controls back.
+3. The WebSocket handler validates the `approval_response` event and atomically claims the matching pending approval. Only one tab can claim it.
+4. PostgreSQL checks eligibility under a row lock and records the reason in `order_cancellation_reasons` in the same transaction as the cancellation. The explanation stays out of the chat transcript.
+
+Staff clients send `X-Client-Request-Id` and a JSON body such as `{"reason":"other","explanation":"Moving home"}` to `POST /api/v1/orders/{order_id}/cancel`. Accepted reasons are `mistake`, `price`, `delay`, `address`, `change_item`, `payment`, `not_needed` and `other`. Only `other` requires an explanation of 1–300 characters. Reuse the same request ID and payload after a lost acknowledgement.
+
+### What happens if the connection drops?
+
+Tabs sharing a session receive the same replies on one backend instance. The customer can reconnect to see the transcript and any pending decision still in the session store. A transcript alone cannot reactivate an approval.
+
+Before dispatch, the chat handler records the operation identity in `approval-recovery.sqlite3` beside `TRANSCRIPT_SPOOL_PATH`. Keep this directory writable and persistent across restarts. After a timeout the worker checks the exact customer, operation key, action and order. Checks are scheduled after 5, 15 and 45 seconds. A crash before acknowledgement leaves a 90-second recovery window. Recovery never submits the original mutation again.
+
+If the result is still unknown, the worker opens a high-priority ticket. Failed ticket attempts retry after five minutes using the same ticket request ID. Recovered outcomes remain available for reconnects for seven days. This local queue and WebSocket fan-out assume a single backend instance.
 
 ## 3. Private claim photo authenticity
 

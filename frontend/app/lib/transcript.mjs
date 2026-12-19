@@ -27,6 +27,13 @@ export function mergeHumanReply(messages, reply) {
 export function mergeTranscript(history, earlyReplies = []) {
   return [...history, ...earlyReplies].reduce((messages, entry) => {
     if (entry.role === "agent" && entry.human_agent) return mergeHumanReply(messages, entry);
+    if (entry.message_id && messages.some((m) => m.message_id === entry.message_id)) return messages;
+    if (entry.role === "customer" && entry.client_request_id &&
+        messages.some((m) => m.role === "customer" && m.client_request_id === entry.client_request_id)) return messages;
+    if (entry.approval?.approval_id && messages.some((m) =>
+      m.approval?.approval_id === entry.approval.approval_id &&
+      m.approval.status === entry.approval.status && m.content === entry.content &&
+      m.timestamp === entry.timestamp)) return messages;
     messages.push(entry);
     return messages;
   }, []);

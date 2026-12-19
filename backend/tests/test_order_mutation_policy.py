@@ -123,14 +123,26 @@ async def test_confirm_eligible_order_and_replay_same_result(order_fixture, data
     before = read_order(dsn, order)
     session, approval = await offer(owner, order)
     assert read_order(dsn, order) == before
-    first = await execute_approved_action(approval, owner, session)
-    second = await execute_approved_action(approval, owner, session)
+    first = await execute_approved_action(approval, owner, session, cancellation={"reason": "mistake"})
+    second = await execute_approved_action(approval, owner, session, cancellation={"reason": "mistake"})
     assert first.status is second.status is ApprovalStatus.SUCCEEDED
     assert first.raw_result == second.raw_result
     assert read_order(dsn, order) == {**before, "status": "cancelled"}
     with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM public.idempotency_records WHERE customer_id = %s", (owner,))
         assert cur.fetchone() == (1,)
+        cur.execute("SELECT reason, explanation, request_id::text FROM public.order_cancellation_reasons WHERE order_id=%s", (order,))
+        assert cur.fetchone() == ("mistake", None, str(approval["operation_key"]))
+
+
+@pytest.mark.parametrize("details", [{}, {"reason": "other", "explanation": "  "}, {"reason": "unknown"}])
+async def test_invalid_reason_leaves_active_order_intact(order_fixture, details):
+    dsn, owner, make_order = order_fixture
+    order, _ = make_order()
+    before = read_order(dsn, order)
+    result = call_operation(dsn, owner, uuid4(), "cancel_order", order, {"status": "cancelled", **details})
+    assert "reason" in result["error"]
+    assert read_order(dsn, order) == before
 
 
 async def test_shipped_and_cross_customer_confirmations_leave_order_intact(order_fixture, database_adapter):
@@ -138,7 +150,7 @@ async def test_shipped_and_cross_customer_confirmations_leave_order_intact(order
     shipped, _ = make_order(shipped=True)
     before = read_order(dsn, shipped)
     session, approval = await offer(owner, shipped)
-    denied = await execute_approved_action(approval, owner, session)
+    denied = await execute_approved_action(approval, owner, session, cancellation={"reason": "mistake"})
     assert denied.status is ApprovalStatus.FAILED
     assert "before shipment" in denied.response_text and "Check the order status in Order help" in denied.response_text
     assert read_order(dsn, shipped) == before
@@ -152,7 +164,7 @@ async def test_shipped_and_cross_customer_confirmations_leave_order_intact(order
     # Exercise the final RPC as well as the chat adapter's early ownership check.
     request = str(uuid4())
     try:
-        direct = call_operation(dsn, 2, request, "cancel_order", order, {"status": "cancelled"})
+        direct = call_operation(dsn, 2, request, "cancel_order", order, {"status": "cancelled", "reason": "mistake"})
         assert "not found or does not belong to you" in direct["error"]
     finally:
         with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
@@ -168,7 +180,7 @@ def test_cancellation_rpc_denies_legacy_order_without_owner(order_fixture):
             cur.execute("UPDATE public.orders SET customer_id = NULL WHERE id = %s", (order,))
         try:
             before = read_order(dsn, order)
-            result = call_operation(dsn, owner, uuid4(), "cancel_order", order, {"status": "cancelled"})
+            result = call_operation(dsn, owner, uuid4(), "cancel_order", order, {"status": "cancelled", "reason": "mistake"})
             assert "not found or does not belong to you" in result["error"]
             assert read_order(dsn, order) == before
         finally:
@@ -187,7 +199,7 @@ async def test_concurrent_shipment_wins_between_offer_and_confirmation(order_fix
             writer.execute("UPDATE public.orders SET status = 'shipped', shipped_at = clock_timestamp() "
                            "WHERE id = %s RETURNING shipped_at", (order,))
             shipped, = writer.fetchone()
-            confirmation = asyncio.create_task(execute_approved_action(approval, owner, session))
+            confirmation = asyncio.create_task(execute_approved_action(approval, owner, session, cancellation={"reason": "mistake"}))
             deadline = monotonic() + 5
             while monotonic() < deadline:
                 watcher.execute(
@@ -205,7 +217,7 @@ async def test_concurrent_shipment_wins_between_offer_and_confirmation(order_fix
     assert result.status is ApprovalStatus.FAILED
     assert "before shipment" in result.response_text and "Check the order status in Order help" in result.response_text
     assert read_order(dsn, order) == {**before, "status": "shipped", "shipped_at": shipped}
-    retry = await execute_approved_action(approval, owner, session)
+    retry = await execute_approved_action(approval, owner, session, cancellation={"reason": "mistake"})
     assert retry.raw_result == result.raw_result
     assert read_order(dsn, order)["status"] == "shipped"
 
