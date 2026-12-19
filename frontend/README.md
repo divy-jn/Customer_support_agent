@@ -11,11 +11,13 @@ npm install
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3003](http://localhost:3003) with your browser to see the result.
 
 ## Routes
 
-- `/` or `/chat`: Main Customer Chat interface
+- `/` introduces the project and includes an interactive example using sample data.
+- `/support` opens customer sign-in or an existing customer chat.
+- `/chat` redirects to `/support` for older links.
 - `/agent`: Agent Live Co-Pilot dashboard
 - `/agent/sessions`: Live session monitoring
 - `/agent/tickets`: Ticket management

@@ -12,7 +12,7 @@ async function fillResetForm(page) {
   await page.getByLabel("Confirm new password").fill(password);
 }
 
-for (const portal of ["/", "/agent", "/admin"]) {
+for (const portal of ["/support", "/agent", "/admin"]) {
   test(`demo reset saves and returns to the login for ${portal}`, async ({ page }) => {
     const calls = [];
     await page.route(`${auth}/**`, async (route) => {

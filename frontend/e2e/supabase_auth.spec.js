@@ -47,7 +47,7 @@ test("customer signs in, retries a failed history request, and returns to chat",
       await route.fulfill({ json: { recent_orders: [], recent_tickets: [] } });
     }
   });
-  await page.goto("/");
+  await page.goto("/support");
   await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
   expect(authCalls).toEqual([]);
   expect(socketTokens).toEqual([]);
@@ -87,7 +87,7 @@ test("switching customers in another tab clears the previous profile, transcript
     }
   });
 
-  await page.goto("/");
+  await page.goto("/support");
   await submitSignIn(page);
   await expect(page.getByText("First customer’s support message")).toBeVisible();
   const composer = page.getByRole("textbox", { name: "Your message" });

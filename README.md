@@ -5,7 +5,7 @@
 
 IntelliSupport is a retail support application. Customers can ask about a product, track an order, attach evidence to a claim and return to the same conversation. Support agents can pick up the conversation, inspect the order and follow up through a ticket. Administrators manage knowledge, settings and activity logs.
 
-[Try the customer chat](https://csa.divyjain.me/) · [Agent dashboard](https://csa.divyjain.me/agent) · [Admin console](https://csa.divyjain.me/admin) · [Service health](https://csa.divyjain.me/health)
+[Hosted demo](https://csa.divyjain.me/) · [Try the customer chat](https://csa.divyjain.me/chat) · [Agent dashboard](https://csa.divyjain.me/agent) · [Admin console](https://csa.divyjain.me/admin) · [Service health](https://csa.divyjain.me/health)
 
 > [!WARNING]
 > The hosted demo offers public test sign-in. The agent and admin demo buttons use the **same administrator account**. Use synthetic data only. Never enter real payment details, private documents or customer information. Disable demo sign-in before connecting real customer data.
@@ -16,7 +16,7 @@ IntelliSupport is a retail support application. Customers can ask about a produc
 
 | Portal | Try this |
 | --- | --- |
-| [Customer](https://csa.divyjain.me/) | Sign in with the test customer. Ask “Where is my latest order?” Then ask a follow-up about an item, check a policy or reopen a saved chat. |
+| [Customer](https://csa.divyjain.me/chat) | Sign in with the test customer. Ask “Where is my latest order?” Then ask a follow-up about an item, check a policy or reopen a saved chat. |
 | [Agent](https://csa.divyjain.me/agent) | Select **Open agent dashboard as test administrator**. Review [active sessions](https://csa.divyjain.me/agent/sessions), [customers](https://csa.divyjain.me/agent/customers), [products](https://csa.divyjain.me/agent/products) and [support tickets](https://csa.divyjain.me/agent/tickets). |
 | [Admin](https://csa.divyjain.me/admin) | Inspect [knowledge](https://csa.divyjain.me/admin/knowledge), [settings](https://csa.divyjain.me/admin/settings) and [activity logs](https://csa.divyjain.me/admin/logs). Ordinary agent accounts cannot open admin pages. |
 
@@ -50,7 +50,7 @@ flowchart TD
 | Responsibility | Implementation |
 | --- | --- |
 | Identity | [Supabase token exchange](backend/app/supabase_auth.py) maps a verified user to a customer or an active staff account. [API dependencies](backend/app/dependencies.py) enforce the application role. |
-| Conversation | [Customer UI](frontend/app/page.js) and [WebSocket handlers](backend/app/websocket/) carry messages and restore context. [Persistence](backend/app/persistence/) manages sessions and transcripts. |
+| Conversation | [Customer UI](frontend/app/support/page.js) and [WebSocket handlers](backend/app/websocket/) carry messages and restore context. [Persistence](backend/app/persistence/) manages sessions and transcripts. |
 | AI routing | The [domain graph](backend/app/agents/domain_graph.py) selects a specialist. [Routing policy](backend/app/agents/routing_policy.py), [Guardian](backend/app/agents/guardian.py) and [approval service](backend/app/agents/approval_service.py) constrain actions. |
 | Tools and handoff | [Tools](backend/app/tools.py), [MCP servers](backend/app/mcp/) and [escalation services](backend/app/escalation/) connect chat to catalog, orders and staff workflows. |
 | Notifications | [Outbox](backend/app/outbox/) records pending work for asynchronous dispatch and retry. [Email templates](backend/app/email_service.py) and the [Gmail service](backend/app/mcp/gmail_server.py) handle delivery. |
@@ -140,7 +140,7 @@ cd frontend
 npm run dev
 ```
 
-Open [chat](http://localhost:3003), [agent](http://localhost:3003/agent) or [admin](http://localhost:3003/admin). Check [API health](http://localhost:8002/health) and the [interactive API reference](http://localhost:8002/docs).
+Open the [project overview](http://localhost:3003), [chat](http://localhost:3003/support), [agent](http://localhost:3003/agent) or [admin](http://localhost:3003/admin). Older `/chat` links redirect to `/support`. Check [API health](http://localhost:8002/health) and the [interactive API reference](http://localhost:8002/docs).
 
 ### Optional data and workers
 

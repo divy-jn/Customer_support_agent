@@ -32,7 +32,7 @@ async function setupCustomerChat(page, { customerName = 'Amit Sharma', customerE
   }, { name: customerName, email: customerEmail, token: access_token });
 
   // 3. Navigate to chat page
-  await page.goto('/');
+  await page.goto('/support');
 
   // 4. Wait for WebSocket connection indicator (Online)
   const statusIndicator = page.locator('header').locator('text=Online');
@@ -177,7 +177,7 @@ test.describe('Customer Approval UX, WebSocket Reconnection & Multi-Domain Chat'
   test('Cancellation requires a reason and a separate final confirmation across two tabs', async ({ page, context }) => {
     await setupCustomerChat(page);
     const second = await context.newPage();
-    await second.goto('/');
+    await second.goto('/support');
     await expect(second.locator('header').getByText('Online')).toBeVisible();
     await sendMessage(page, 'Please cancel order #1001');
     await expect(second.getByText('Please cancel order #1001', { exact: true })).toBeVisible();

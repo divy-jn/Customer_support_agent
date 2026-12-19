@@ -69,7 +69,7 @@ function WorkspaceNavigation({ admin, onNavigate, collapsed = false }) {
             <Icon name="overview" /><span className={labelClass}>Support workspace</span>
           </Link>
         )}
-        <Link className={linkClass} href="/" target="_blank" rel="noopener" title={collapsed ? "Customer chat" : undefined} onClick={onNavigate}>
+        <Link className={linkClass} href="/support" target="_blank" rel="noopener" title={collapsed ? "Customer chat" : undefined} onClick={onNavigate}>
           <Icon name="external" />
           <span className={labelClass}>Customer chat<span className="sr-only"> (opens in a new tab)</span></span>
         </Link>
