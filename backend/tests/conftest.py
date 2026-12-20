@@ -101,6 +101,15 @@ def test_postgres_dsn():
 
 
 @pytest.fixture(autouse=True)
+def isolate_websocket_rate_limits(monkeypatch):
+    """Keep one shared customer budget across sockets within a test, never across tests."""
+    from app.websocket import rate_limiter
+
+    monkeypatch.setattr(rate_limiter, "_LOCAL_EVENTS", {})
+    monkeypatch.setattr(rate_limiter, "_LOCAL_CALLS", 0)
+
+
+@pytest.fixture(autouse=True)
 def isolate_http_rate_limits():
     """TestClient shares one address across tests. Keep limits within each test."""
     from limits.storage import MemoryStorage
