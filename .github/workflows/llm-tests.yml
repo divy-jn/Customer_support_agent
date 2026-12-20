@@ -1,8 +1,16 @@
 name: Live Bedrock Routing Evaluation
 
 on:
-  push:
-    branches: [feat/project-homepage]
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Choose one live Bedrock evaluation (billable)
+        type: choice
+        required: true
+        default: routing
+        options:
+          - routing
+          - support-baseline
 
 permissions:
   contents: read
@@ -10,7 +18,6 @@ permissions:
 
 jobs:
   live-llm-tests:
-    if: github.event_name == 'push' && github.event.before == '3534242b9823d31e6ba92a5b65d10487d6396c46' && github.run_attempt == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -44,14 +51,21 @@ jobs:
           role-to-assume: ${{ vars.BEDROCK_EVAL_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: routing-eval
-          retry-max-attempts: 1
+
+      - name: Run classifier and dispatch checks
+        if: inputs.suite != 'support-baseline'
+        working-directory: backend
+        run: >-
+          python -m pytest -q -m llm_eval
+          tests/evals/test_semantic_routing.py tests/evals/test_incident_routing_live.py
 
       - name: Evaluate synthetic support cases
+        if: inputs.suite == 'support-baseline'
         working-directory: backend
         run: python -m tests.evals.support_baseline --live
 
       - name: Preserve baseline including failed cases
-        if: always() && hashFiles('backend/support-baseline.json') != ''
+        if: always() && inputs.suite == 'support-baseline' && hashFiles('backend/support-baseline.json') != ''
         uses: actions/upload-artifact@v4
         with:
           name: support-baseline-${{ github.sha }}
