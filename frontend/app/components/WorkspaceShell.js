@@ -13,6 +13,7 @@ const icons = {
   customers: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m14-6a4 4 0 0 1 4 4v2M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm7-8a4 4 0 0 1 0 8",
   products: "m12 2 9 5v10l-9 5-9-5V7l9-5ZM3 7l9 5 9-5m-9 5v10m-4.5-17.5 9 5",
   health: "M3 12h4l2-6 4 12 2-6h6",
+  history: "M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2",
   logs: "M5 3h14v18H5zM8 8h8m-8 4h8m-8 4h5",
   knowledge: "M4 5c3-1 6-.5 8 1 2-1.5 5-2 8-1v14c-3-1-6-.5-8 1-2-1.5-5-2-8-1V5Zm8 1v14",
   settings: "M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-5 2v4",
@@ -33,6 +34,7 @@ function Icon({ name }) {
 const staffNavigation = [
   { href: "/agent", label: "Overview", icon: "overview" },
   { href: "/agent/sessions", label: "Live Sessions", icon: "chat" },
+  { href: "/agent/history", label: "Chat history", icon: "history" },
   { href: "/agent/tickets", label: "Tickets", icon: "tickets" },
   { href: "/agent/customers", label: "Customers", icon: "customers" },
   { href: "/agent/products", label: "Products", icon: "products" },

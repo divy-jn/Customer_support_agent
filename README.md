@@ -16,8 +16,8 @@ IntelliSupport is a retail support application. Customers can ask about a produc
 
 | Portal | Try this |
 | --- | --- |
-| [Customer](https://csa.divyjain.me/chat) | Sign in with the test customer. Ask “Where is my latest order?” Then ask a follow-up about an item, check a policy or reopen a saved chat. |
-| [Agent](https://csa.divyjain.me/agent) | Select **Open agent dashboard as test administrator**. Review [active sessions](https://csa.divyjain.me/agent/sessions), [customers](https://csa.divyjain.me/agent/customers), [products](https://csa.divyjain.me/agent/products) and [support tickets](https://csa.divyjain.me/agent/tickets). |
+| [Customer](https://csa.divyjain.me/chat) | Sign in with the test customer. Ask “Where is my latest order?” Then ask a follow-up about an item, check a policy or choose **History** then a saved conversation and **Continue chat**. Signing back in on the same browser reopens your last chat. **New Chat** starts a separate conversation. |
+| [Agent](https://csa.divyjain.me/agent) | Select **Open agent dashboard as test administrator**. Review [active sessions](https://csa.divyjain.me/agent/sessions), [saved chats](https://csa.divyjain.me/agent/history), [customers](https://csa.divyjain.me/agent/customers), [products](https://csa.divyjain.me/agent/products) and [support tickets](https://csa.divyjain.me/agent/tickets). |
 | [Admin](https://csa.divyjain.me/admin) | Inspect [knowledge](https://csa.divyjain.me/admin/knowledge), [settings](https://csa.divyjain.me/admin/settings) and [activity logs](https://csa.divyjain.me/admin/logs). Ordinary agent accounts cannot open admin pages. |
 
 To see a handoff from both sides, use separate browser profiles for the customer and staff sessions. Ask for a human in chat, then check the staff workspace for the conversation and ticket. Avoid changing shared settings or sending email during a walkthrough.

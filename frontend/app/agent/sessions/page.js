@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API_BASE } from "../../lib/api";
 import { agentFetch } from "../../lib/agent-auth";
@@ -110,6 +111,7 @@ export default function LiveSessionsPage() {
               </p>
             )}
           </div>
+          <Link href="/agent/history" className="ui-link block text-sm">View saved chats</Link>
           <input
             ref={searchInput}
             aria-label="Search sessions"

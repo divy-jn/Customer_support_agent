@@ -1,4 +1,4 @@
-"""Read-only, customer-scoped support history. Never return live action cards."""
+"""Customer and staff support history. Never return live action cards."""
 
 from contextlib import closing
 from typing import Annotated
@@ -8,9 +8,11 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 
 from app.config import settings
-from app.dependencies import verify_customer_token
+from app.dependencies import verify_agent_token, verify_customer_token
 
 router = APIRouter(prefix="/me")
+staff_router = APIRouter(prefix="/dashboard/conversations", dependencies=[Depends(verify_agent_token)])
+Cursor = Annotated[int | None, Query(gt=0, le=2**63 - 1)]
 Customer = Annotated[int, Depends(verify_customer_token)]
 RecordId = Annotated[int, Path(gt=0, le=2**63 - 1)]
 PAGE_SIZE = 10
@@ -31,36 +33,62 @@ def _read(response, sql, params):
         raise HTTPException(503, "Support history is temporarily unavailable.") from exc
 
 
-@router.get("/conversations")
-def conversations(response: Response, owner: Customer,
-                  before: int | None = Query(None, gt=0, le=2**63 - 1)):
+def _chats(response, customer_id, before):
     rows = _read(response, """
-        SELECT id, started_at,
-               left(jsonb_path_query_first(transcript,
+        SELECT t.id, t.started_at, t.customer_id, c.name AS customer_name,
+               left(jsonb_path_query_first(t.transcript,
                     '$[*] ? (@.role == "customer" && @.content.type() == "string")')->>'content', 100) AS preview
-        FROM public.conversations
-        WHERE customer_id = %s AND (%s IS NULL OR id < %s)
-          AND jsonb_typeof(transcript) = 'array'
-          AND transcript @? '$[*] ? (@.role == "customer" || @.role == "agent")'
-        ORDER BY id DESC LIMIT %s
-    """, (owner, before, before, PAGE_SIZE + 1))
+        FROM public.conversations t
+        LEFT JOIN public.customers c ON c.id = t.customer_id
+        WHERE (%s IS NULL OR t.customer_id = %s) AND (%s IS NULL OR t.id < %s)
+          AND jsonb_typeof(t.transcript) = 'array'
+          AND t.transcript @? '$[*] ? ((@.role == "customer" || @.role == "agent") && @.content.type() == "string")'
+        ORDER BY t.id DESC LIMIT %s
+    """, (customer_id, customer_id, before, before, PAGE_SIZE + 1))
     return {"items": rows[:PAGE_SIZE], "next": rows[PAGE_SIZE - 1]["id"] if len(rows) > PAGE_SIZE else None}
+
+
+@router.get("/conversations")
+def conversations(response: Response, owner: Customer, before: Cursor = None):
+    page = _chats(response, owner, before)
+    page["items"] = [{k: row[k] for k in ("id", "started_at", "preview")} for row in page["items"]]
+    return page
+
+
+@staff_router.get("")
+def staff_conversations(response: Response, customer_id: Cursor = None, before: Cursor = None):
+    return _chats(response, customer_id, before)
+
+
+def _messages(row):
+    return [
+        {"role": item["role"], "content": item["content"]}
+        for item in row["transcript"]
+        if isinstance(item, dict) and item.get("role") in ("customer", "agent")
+        and isinstance(item.get("content"), str) and item["content"].strip()
+    ]
 
 
 @router.get("/conversations/{conversation_id}")
 def conversation(conversation_id: RecordId, response: Response, owner: Customer):
     rows = _read(response, """
-        SELECT transcript FROM public.conversations
+        SELECT session_id, transcript FROM public.conversations
         WHERE customer_id = %s AND id = %s AND jsonb_typeof(transcript) = 'array'
     """, (owner, conversation_id))
     if not rows:
         raise HTTPException(404, "Conversation unavailable.")
-    return {"messages": [
-        {"role": item["role"], "content": item["content"]}
-        for item in rows[0]["transcript"]
-        if isinstance(item, dict) and item.get("role") in ("customer", "agent")
-        and isinstance(item.get("content"), str) and item["content"].strip()
-    ]}
+    return {"session_id": rows[0]["session_id"], "messages": _messages(rows[0])}
+
+
+@staff_router.get("/{conversation_id}")
+def staff_conversation(conversation_id: RecordId, response: Response):
+    rows = _read(response, """
+        SELECT transcript FROM public.conversations
+        WHERE id = %s AND jsonb_typeof(transcript) = 'array'
+    """, (conversation_id,))
+    if not rows:
+        raise HTTPException(404, "Conversation unavailable.")
+    return {"messages": _messages(rows[0])}
 
 
 @router.get("/tickets/{ticket_id}")

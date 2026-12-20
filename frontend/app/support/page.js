@@ -93,6 +93,8 @@ function CustomerChat({ customerToken, endSession, startFresh }) {
   const [autoScroll, setAutoScroll] = useState(true);
 
   const wsRef = useRef(null);
+  // A different tab can open another conversation while this one reconnects.
+  const tabSession = useRef(null);
   const messagesContainerRef = useRef(null);
   const reconnectTimerRef = useRef(null);
   const historyRequestRef = useRef(null);
@@ -129,7 +131,7 @@ function CustomerChat({ customerToken, endSession, startFresh }) {
     const token = customerToken;
     if (getCustomerToken() !== token) return;
 
-    const savedSession = localStorage.getItem(sessionKey(customerId));
+    const savedSession = tabSession.current || localStorage.getItem(sessionKey(customerId));
     const path = savedSession ? `/ws/chat/${encodeURIComponent(savedSession)}` : "/ws/chat";
     const wsUrl = `${WS_BASE}${path}?token=${encodeURIComponent(token)}`;
     const ws = new WebSocket(wsUrl);
@@ -165,6 +167,7 @@ function CustomerChat({ customerToken, endSession, startFresh }) {
             setPhotoError("");
           }
           socketSessionId = data.session_id;
+          tabSession.current = socketSessionId;
           setSessionId(socketSessionId);
           if (customerId) localStorage.setItem(sessionKey(customerId), socketSessionId);
         }
@@ -332,7 +335,6 @@ function CustomerChat({ customerToken, endSession, startFresh }) {
       });
       if (request.signal.aborted || getPortalToken("customer") !== token) return;
       if (res.status === 401) {
-        localStorage.removeItem(sessionKey(customerId));
         endSession(token, "Your session ended. Sign in again to continue.");
         return;
       }
@@ -444,9 +446,21 @@ function CustomerChat({ customerToken, endSession, startFresh }) {
     if (!activeOrderHelp?.orders && !activeOrderHelp?.state) sendOrderHelp({ kind: "open" });
   }
 
+  const continueChat = (target) => {
+    if (!target || !customerId || getCustomerToken() !== customerToken) return;
+    if (target === sessionId) {
+      closeHistory();
+      requestAnimationFrame(() => messageInput.current?.focus());
+      return;
+    }
+    if ((input.trim() || photoDraft.length) && !window.confirm("Switch chats? Unsent text and photos will be cleared.")) return;
+    localStorage.setItem(sessionKey(customerId), target);
+    startFresh();
+  };
+
   const newChat = () => {
     if (getCustomerToken() !== customerToken) return;
-    if (!window.confirm("Start a new chat? You can read saved messages in History. Unsent text and photos will be cleared.")) return;
+    if (!window.confirm("Start a new chat? You can continue saved chats from History. Unsent text and photos will be cleared.")) return;
     localStorage.removeItem(sessionKey(customerId));
     localStorage.removeItem(LEGACY_SESSION_KEY);
     startFresh();
@@ -454,7 +468,7 @@ function CustomerChat({ customerToken, endSession, startFresh }) {
 
   const endChat = () => {
     if (getCustomerToken() !== customerToken) return;
-    localStorage.removeItem(sessionKey(customerId));
+    // Keep only the account-scoped chat pointer for the next verified sign-in.
     localStorage.removeItem(profileKey(customerId));
     if (readProfile(LEGACY_PROFILE_KEY, customerId)) {
       localStorage.removeItem(LEGACY_PROFILE_KEY);
@@ -745,6 +759,8 @@ function CustomerChat({ customerToken, endSession, startFresh }) {
           customer={identifiedCustomer}
           token={customerToken}
           newChat={newChat}
+          sessionId={sessionId}
+          onContinue={continueChat}
           disabled={!isConnected || orderHelpPending}
           onOrder={(order) => {
             closeHistory();
@@ -785,7 +801,6 @@ function CustomerSignIn({ notice }) {
       const customer = testLogin
         ? await signInDemo("customer")
         : await signIn("customer", customerEmail, customerPassword);
-      localStorage.removeItem(sessionKey(customer.id));
       if (readProfile(LEGACY_PROFILE_KEY, String(customer.id))) localStorage.removeItem(LEGACY_SESSION_KEY);
       localStorage.setItem(profileKey(customer.id), JSON.stringify(customer));
     } catch (err) {
