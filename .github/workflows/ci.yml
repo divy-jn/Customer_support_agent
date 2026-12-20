@@ -214,3 +214,95 @@ jobs:
             tests/test_reconciliation_discovery.py \
             tests/test_reconciliation_planner.py \
             -v
+
+  claim-gateway:
+    name: Claim migration and portal integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      SUPABASE_URL: https://database.example.test
+      SUPABASE_KEY: local-e2e-placeholder
+      JWT_SECRET: dev-secret-key-that-is-long-enough-for-testing-purposes
+      AGENT_SECRET: ci-agent-secret-for-unit-tests-only-long-enough
+      AWS_EC2_METADATA_DISABLED: "true"
+      LANGSMITH_TRACING: "false"
+      APP_ENVIRONMENT: test
+      TEST_POSTGRES_URL: postgresql://postgres:postgres@127.0.0.1:5433/postgres
+      DISPOSABLE_DEMO_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5433/intellisupport_demo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install test dependencies
+        run: |
+          python -m pip install -r backend/requirements.txt
+          cd frontend
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Upgrade a seeded disposable database and verify existing refund choices
+        working-directory: backend
+        env:
+          RUN_DISPOSABLE_DEMO_REBUILD_TESTS: "1"
+        run: |
+          export DISPOSABLE_DEMO_RUN_ID="$(python -c 'import uuid; print(uuid.uuid4())')"
+          python - <<'PY'
+          import os, psycopg2
+          from pathlib import Path
+          conn = psycopg2.connect(os.environ["TEST_POSTGRES_URL"])
+          conn.autocommit = True
+          with conn.cursor() as cur:
+              for path in ("scripts/test_roles.sql", "scripts/schema.sql", "scripts/test_fixtures.sql"):
+                  cur.execute(Path(path).read_text())
+              cur.execute("CREATE DATABASE intellisupport_demo")
+              cur.execute("COMMENT ON DATABASE intellisupport_demo IS %s",
+                          ("intellisupport-test-" + os.environ["DISPOSABLE_DEMO_RUN_ID"],))
+          conn.close()
+          PY
+          python -m pytest -q tests/test_claim_resolution_offer.py::test_additive_ledger_schema_preserves_seed_and_real_d07_d19_cases
+      - name: Run local PostgREST gateways for fixtures and seeded orders
+        run: |
+          secret="$(openssl rand -hex 32)"
+          echo "::add-mask::$secret"
+          echo "TEST_DEMO_GATEWAY_SECRET=$secret" >> "$GITHUB_ENV"
+          for db in postgres intellisupport_demo; do
+            port=3401
+            if [ "$db" = intellisupport_demo ]; then port=3402; fi
+            docker run --detach --network host --name "gateway-$db" \
+              -e PGRST_DB_URI="postgresql://postgres:postgres@127.0.0.1:5433/$db" \
+              -e PGRST_DB_ANON_ROLE=anon -e PGRST_JWT_SECRET="$secret" \
+              -e PGRST_SERVER_HOST=127.0.0.1 -e PGRST_SERVER_PORT="$port" \
+              postgrest/postgrest:v12.2.3
+            curl -fsS --retry 12 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$port/" -o /dev/null
+          done
+      - name: Verify refund review, permissions and ticket closure through PostgREST
+        working-directory: backend
+        env:
+          TEST_REFUND_POSTGREST_URL: http://127.0.0.1:3401
+        run: |
+          export TEST_REFUND_POSTGREST_SERVICE_KEY="$(python -c 'import jwt, os, time; print(jwt.encode({"role":"service_role","exp":int(time.time())+600}, os.environ["TEST_DEMO_GATEWAY_SECRET"], algorithm="HS256"))')"
+          echo "::add-mask::$TEST_REFUND_POSTGREST_SERVICE_KEY"
+          python -m pytest -q tests/test_claim_refund_reconciliation.py::test_staff_finds_refund_in_normal_queue_and_closure_survives_reprocessing
+      - name: Verify order help, receipt recovery and human handoff
+        working-directory: frontend
+        env:
+          TEST_DEMO_POSTGREST_PORT: "3402"
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5433/intellisupport_demo
+        run: npm run test:e2e -- order_triage.spec.js

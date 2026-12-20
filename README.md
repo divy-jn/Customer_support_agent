@@ -209,6 +209,12 @@ The [mock browser suite](frontend/playwright.mock.config.js) covers desktop and 
 
 Sync the relevant development branch with `main`, commit the change and open a pull request into `main`. Review the complete diff, run checks and use a merge commit to preserve branch history. Keep the development branch for future work.
 
+### Chat and approval checks
+
+The [customer handler](backend/app/websocket/chat_handler.py) validates session ownership and routes incoming messages. The [staff channel](backend/app/websocket/agent_channel.py) handles takeover, replies and release. A failed transition leaves the previous chat mode intact. [Approval events](backend/app/websocket/approval_events.py) keep the saved receipt, browser response and workflow metrics consistent.
+
+The browser checks use isolated FastAPI adapters for approvals. A separate job starts two local PostgREST gateways, upgrades a seeded demo database and checks ticket access, photo recovery and handoff. Both jobs use synthetic orders. No live model or payment provider is needed.
+
 ## Deployment and health
 
 ```mermaid
@@ -222,6 +228,8 @@ flowchart LR
 ```
 
 GitHub Actions runs the checks. The hosted EC2 deployment timer watches `main` and deploys a passing revision. A new host needs its own deployment setup. Follow the [deployment guide](DEPLOY.md), [production environment template](.env.prod.example) and [Compose services](docker-compose.prod.yml).
+
+After a successful push build on `main`, [Verify hosted release](.github/workflows/verify-release.yml) waits up to 15 minutes for the matching healthy revision and checks the public portal links and sign-in pages. It sends no credentials or customer messages.
 
 To compare the live revision with GitHub, run
 
