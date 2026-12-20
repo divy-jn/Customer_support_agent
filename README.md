@@ -229,7 +229,7 @@ flowchart LR
 
 GitHub Actions runs the checks. The hosted EC2 deployment timer watches `main` and deploys a passing revision. A new host needs its own deployment setup. Follow the [deployment guide](DEPLOY.md), [production environment template](.env.prod.example) and [Compose services](docker-compose.prod.yml).
 
-After a successful push build on `main`, [Verify hosted release](.github/workflows/verify-release.yml) waits up to 15 minutes for the matching healthy revision and checks the public portal links and sign-in pages. It sends no credentials or customer messages.
+The EC2 timer waits for all commit checks, so a GitHub job that waits for EC2 would block the release. [Install the release guards](DEPLOY.md#ec2-release-guards) once to run automatic portal checks on the host before it accepts a deployment. [Verify hosted release](.github/workflows/verify-release.yml) is a manual recheck for an already deployed revision. Neither check signs in or sends customer messages.
 
 To compare the live revision with GitHub, run
 
