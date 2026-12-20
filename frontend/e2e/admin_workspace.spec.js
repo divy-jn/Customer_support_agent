@@ -57,6 +57,7 @@ test("failed health requests leave healthy panels useful and preserve a stale re
     json: { active_customer_sessions: 0, active_agent_sessions: 2 },
   }));
   await page.route("**/api/v1/admin/metrics", (route) => route.fulfill({ status: 503, json: {} }));
+  await page.route("**/api/v1/admin/workers", (route) => route.fulfill({ status: 503, json: {} }));
 
   await page.goto("/admin");
   const services = page.getByRole("region", { name: "Services" });
@@ -105,4 +106,44 @@ test("late knowledge previews cannot overwrite the currently selected document",
   }
   await expect(page.getByRole("heading", { name: "next.md" })).toBeVisible();
   await expect(page.getByText("This preview is obsolete.")).toHaveCount(0);
+});
+
+test("worker delays, interrupted photo checks and recovery stay visible on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  for (const path of ["health", "metrics", "connections"]) {
+    await page.route(`**/api/v1/admin/${path}`, (route) => route.fulfill({ json: {} }));
+  }
+  let state = "delayed";
+  const empty = { pending: 0, deferred: 0, max_attempts: 0, overdue_seconds: 0 };
+  await page.route("**/api/v1/admin/workers", (route) => {
+    expect(route.request().method()).toBe("GET");
+    if (state === "offline") return route.fulfill({ status: 503, json: {} });
+    const ok = state === "recovered";
+    return route.fulfill({ json: {
+      polls: [
+        { lane: "vision-1", state: ok ? "recent" : "stale", age_seconds: ok ? 1 : 250 },
+        { lane: "refund", state: ok ? "recent" : "missing", age_seconds: ok ? 5 : null },
+      ],
+      photos: { pending: ok ? 0 : 1, routing_retries: 0, oldest_seconds: 310, expired_leases: ok ? 0 : 1, active_leases: 0, retryable_checks: ok ? 0 : 2 },
+      queues: { credit: empty, refund: ok ? empty : { ...empty, pending: 2, deferred: 1, max_attempts: 3 } },
+    } });
+  });
+  await page.goto("/admin");
+  const panel = page.getByRole("region", { name: "Claim workers" });
+  await expect(panel.getByText("Delayed", { exact: true })).toBeVisible();
+  await expect(panel.getByText("No signal")).toBeVisible();
+  await expect(panel.getByText("2 photo checks waiting to retry")).toBeVisible();
+  await expect(panel.getByText(/2 pending · 1 waiting to retry/)).toBeVisible();
+  await expect(panel.getByText(/Interrupted photo checks/)).toBeVisible();
+  expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const refresh = panel.getByRole("button", { name: "Refresh claim workers" });
+  state = "offline";
+  await refresh.click();
+  await expect(panel.getByRole("alert")).toContainText("last successful result");
+  await expect(panel.getByText("Delayed", { exact: true })).toBeVisible();
+  state = "recovered";
+  await refresh.click();
+  await expect(panel.getByText("Recent", { exact: true })).toHaveCount(2);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await expect(panel.getByText(/Interrupted photo checks/)).toHaveCount(0);
 });

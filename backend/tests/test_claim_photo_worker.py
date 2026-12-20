@@ -2,7 +2,6 @@
 
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,8 +9,6 @@ import sys
 from threading import Event, Lock, Thread
 from time import monotonic, sleep
 from types import SimpleNamespace
-from urllib.error import HTTPError
-from urllib.request import urlopen
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -29,34 +26,6 @@ from tests.test_claim_photos import _auth, _completed_claim, _image, _refresh, _
 from tests.test_demo_schema import _get_disposable_rebuild_dsn, require_test_owner
 
 pytestmark = pytest.mark.requires_postgres
-
-
-class FakeVision:
-    """Only the test order number reaches the loopback controller."""
-
-    def __init__(self, model_id):
-        self.model_id = model_id
-
-    def analyze(self, facts, photos):
-        try:
-            with urlopen(f"{os.environ['TEST_PHOTO_VISION_URL']}/{facts.order_number}", timeout=20) as response:
-                outcome = response.read().decode()
-        except HTTPError as exc:
-            if exc.code == 504:
-                raise TimeoutError("Synthetic vision timeout.") from exc
-            raise
-        return json.dumps({
-            "product_model": {
-                "status": "contradicted" if outcome == "flagged" else "supported",
-                "observation": "Synthetic product label.", "photo_positions": [1],
-            },
-            "reported_issue": {
-                "status": "supported" if outcome == "verified" else "inconclusive",
-                "observation": "Synthetic issue evidence." if outcome == "verified" else "Issue is outside the frame.",
-                "photo_positions": [1] if outcome == "verified" else [],
-            },
-            "invoice_label": {"status": "inconclusive", "observation": "No visible slip.", "photo_positions": []},
-        })
 
 
 class VisionController:
@@ -125,7 +94,7 @@ def _start_worker(dsn, provider, tmp_path, name, *, retry_seconds=2, detector="l
     }
     bootstrap = (
         "from app import claim_photo_worker as worker; "
-        "from tests.test_claim_photo_worker import FakeVision; "
+        "from tests.worker_fake_vision import FakeVision; "
         "worker.vision.BedrockVision = FakeVision; raise SystemExit(worker.main())"
     )
     with log_path.open("wb") as log:
@@ -265,6 +234,7 @@ def test_seeded_d07_committed_before_startup_is_reviewed_and_restart_preserves_r
         assert rebuild_main(["--add-claim-photo-routing"]) == 0
         # The standalone worker also runs credit issuance and checks its schema at startup.
         assert rebuild_main(["--add-claim-resolution-offers"]) == 0
+        assert rebuild_main(["--add-worker-recovery"]) == 0
         assert run_seed(verify=True) == seed
         assert _progress(claim, receipt) == "received"
         assert not _handoffs(dsn, claim)

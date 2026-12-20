@@ -3,7 +3,7 @@ REST API Routes — provides HTTP endpoints for the frontend
 to interact with tickets, customers, and dashboard data.
 """
 
-from fastapi import APIRouter, HTTPException, Depends, Header
+from fastapi import APIRouter, HTTPException, Depends, Header, Response
 import json
 import os
 import uuid
@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 import asyncio
 
+from app import worker_monitor
 from app.dependencies import (
     verify_admin_key, verify_agent_token, verify_customer_token, verify_any_token,
     verify_operator_access, verify_staff_directory,
@@ -438,6 +439,12 @@ def admin_get_logs(level: str = None, search: str = None, limit: int = 100, _: b
         raise HTTPException(status_code=400, detail="Limit must be a positive integer")
     logs = get_recent_logs(lines=limit, level_filter=level, search=search)
     return {"logs": logs, "total": len(logs)}
+
+
+@router.get("/admin/workers")
+def admin_workers(response: Response, _: bool = Depends(verify_admin_key)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return worker_monitor.snapshot()
 
 
 @router.get("/admin/metrics")

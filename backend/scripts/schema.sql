@@ -2103,5 +2103,23 @@ CREATE INDEX IF NOT EXISTS claim_refund_reconciliation_pending_idx
     WHERE refund_reconciliation_ticket_id IS NULL AND acceptance->'option'->>'type' = 'original_payment_method';
 -- END CLAIM REFUND RECONCILIATION
 
+-- BEGIN WORKER RECOVERY
+ALTER TABLE public.claim_resolution_acceptances
+    ADD COLUMN IF NOT EXISTS refund_reconciliation_attempts integer NOT NULL DEFAULT 0
+        CHECK (refund_reconciliation_attempts >= 0);
+ALTER TABLE public.claim_photo_receipts
+    ADD COLUMN IF NOT EXISTS routing_attempts integer NOT NULL DEFAULT 0 CHECK (routing_attempts >= 0),
+    ADD COLUMN IF NOT EXISTS routing_next_attempt_at timestamptz;
+
+-- One timestamp per logical poller, including when its queue is idle.
+CREATE TABLE IF NOT EXISTS public.claim_worker_heartbeats (
+    lane text PRIMARY KEY CHECK (lane IN ('fingerprint', 'authenticity', 'routing', 'credit', 'refund',
+                                         'vision-1', 'vision-2', 'vision-3', 'vision-4')),
+    polled_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+ALTER TABLE public.claim_worker_heartbeats ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.claim_worker_heartbeats FROM PUBLIC, anon, authenticated, service_role;
+-- END WORKER RECOVERY
+
 -- Force PostgREST to reload schema cache so changes are immediately visible
 NOTIFY pgrst, 'reload schema';

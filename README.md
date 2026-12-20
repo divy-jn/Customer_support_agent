@@ -78,7 +78,7 @@ Retry a lost confirmation response with the same key and reference. If the serve
 ### Try a simulated refund
 
 1. Use an empty local demo database with the latest schema. In `backend/`, run `python -m scripts.seed_database --enable-demo-compensation` instead of the regular seed command. Only new synthetic captured payments are marked as having complete compensation history. Existing records stay unchanged.
-2. Set `DEMO_REFUND_SIMULATION=true` on the local API. Start the API and photo worker. For existing local schemas, apply `python -m scripts.rebuild_demo --add-claim-resolution-offers` and `python -m scripts.rebuild_demo --add-claim-refund-reconciliation` before running the new API. Existing payments still need verified compensation history.
+2. Set `DEMO_REFUND_SIMULATION=true` on the local API. Start the API and photo worker. For existing local schemas, apply `python -m scripts.rebuild_demo --add-claim-resolution-offers`, `python -m scripts.rebuild_demo --add-claim-refund-reconciliation` and `python -m scripts.rebuild_demo --add-worker-recovery` before starting the API and worker. Existing payments still need verified compensation history.
 3. As a customer, confirm an eligible original-payment offer. As a specialist, open the billing ticket in **Agent → Support tickets**. Review the accepted amount and items, then select **Review demo refund** and **Confirm simulated refund**. The server validates the accepted payment and allocations under a lock. Retries return the same receipt.
 4. Refresh the customer's history. Closing a ticket alone leaves the refund unsettled. Store credit is issued independently by the worker. No payment provider is involved.
 
@@ -150,6 +150,14 @@ npm run dev
 ```
 
 Open the [project overview](http://localhost:3003), [chat](http://localhost:3003/support), [agent](http://localhost:3003/agent) or [admin](http://localhost:3003/admin). Older `/chat` links redirect to `/support`. Check [API health](http://localhost:8002/health) and the [interactive API reference](http://localhost:8002/docs).
+
+### Check claim processing
+
+Open **Admin → System Health → Claim workers**. The page refreshes every 15 seconds while visible. A delayed poll means the last recorded batch is at least three minutes old. A large batch may still be running. A missing signal means the task has never reported to this database.
+
+- For stalled photo reviews or credits, check the standalone claim worker. For pending refund tickets, check the API process. Pending refunds here count accepted choices awaiting ticket creation. They do not measure payment settlement.
+- An interrupted photo check can be reclaimed after its lease expires. Check again after the next poll. Avoid resubmitting the photo or repeating a credit to clear a backlog.
+- Failed handoffs, credit issues and refund ticket writes retry automatically with increasing delays up to one hour. Check logs and fix recurring errors before restarting a process. Restarting preserves scheduled retries.
 
 ### Optional data and workers
 

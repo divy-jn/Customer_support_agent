@@ -8,6 +8,7 @@ import psycopg2
 
 from app.claim_photos import _transaction
 from app.config import settings
+from app.worker_monitor import Heartbeat, poll_delay
 
 logger = logging.getLogger(__name__)
 
@@ -75,8 +76,10 @@ def run_batch(dsn: str, *, batch_size: int = 16, retry_delay: float = 30) -> int
                     cur.execute("SET LOCAL statement_timeout = '10s'")
                     cur.execute(
                         f"""UPDATE public.claim_resolution_acceptances accepted
-                            SET refund_reconciliation_next_attempt_at =
-                                statement_timestamp() + make_interval(secs => %s)
+                            SET refund_reconciliation_attempts = refund_reconciliation_attempts + 1,
+                                refund_reconciliation_next_attempt_at = clock_timestamp() +
+                                    make_interval(secs => LEAST(3600, %s::double precision *
+                                        power(2, LEAST(refund_reconciliation_attempts, 16))))
                             WHERE accepted.claim_id = %s AND {PENDING_REFUND}""",
                         (retry_delay, claim_id),
                     )
@@ -128,16 +131,21 @@ def add_staff_details(tickets: list[dict]) -> None:
 
 
 async def _poll(dsn: str, stop: asyncio.Event) -> None:
+    heartbeat = Heartbeat(dsn, "refund")
+    failures = 0
     while not stop.is_set():
         try:
             queued = await asyncio.to_thread(run_batch, dsn)
         except psycopg2.Error as exc:
+            failures += 1
             logger.warning("Refund reconciliation batch deferred (%s).", type(exc).__name__)
         else:
+            failures = 0
+            await asyncio.to_thread(heartbeat.record)
             if queued:
                 logger.info("Queued %d refund reconciliation tickets.", queued)
         try:
-            await asyncio.wait_for(stop.wait(), timeout=5)
+            await asyncio.wait_for(stop.wait(), timeout=poll_delay(5, failures))
         except TimeoutError:
             pass
 

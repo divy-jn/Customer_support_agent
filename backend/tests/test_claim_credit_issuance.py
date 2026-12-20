@@ -147,8 +147,12 @@ def test_rollback_preserves_reservation_and_retry_issues(basket, test_postgres_d
                FOR EACH ROW EXECUTE FUNCTION public.reject_test_credit()"""
         )
     try:
-        assert run_batch(dsn) == (0, 1)
         with closing(psycopg2.connect(dsn)) as conn, conn.cursor() as cur:
+            started, = _row(cur, "SELECT clock_timestamp()", ())
+            assert run_batch(dsn, retry_delay=0.4) == (0, 1)
+            attempts, due = _row(cur, """SELECT credit_issue_attempts, credit_next_attempt_at
+                                         FROM public.claim_resolution_acceptances WHERE claim_id = %s""", (claim[1],))
+            assert attempts == 1 and (due - started).total_seconds() >= 0.4
             assert _row(cur, "SELECT issued_credit_reference FROM public.claim_resolution_acceptances WHERE claim_id = %s",
                         (claim[1],)) == (None,)
             assert _row(cur, "SELECT count(*) FROM public.customer_credits WHERE claim_id = %s", (claim[1],)) == (0,)

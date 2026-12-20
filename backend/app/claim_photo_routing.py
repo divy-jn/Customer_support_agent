@@ -30,6 +30,7 @@ READY_RECEIPTS = f"""FROM public.claim_photo_receipts receipt
       ON vision.receipt_id = receipt.id AND vision.analysis_version = %(vision)s AND vision.status = 'complete'
     {REPORT_INPUTS_JOIN}
     WHERE claim.completed_at IS NOT NULL
+      AND (receipt.routing_next_attempt_at IS NULL OR receipt.routing_next_attempt_at <= statement_timestamp())
       AND NOT EXISTS (
           SELECT 1 FROM public.claim_photo_receipts newer
           WHERE newer.claim_id = receipt.claim_id AND newer.evidence_step = receipt.evidence_step
@@ -131,7 +132,7 @@ def _queue_handoff(cur, claim_id, customer_id: int, order_id: int, session_id: s
     return ticket_id
 
 
-def _route_claim(cur, claim_id: str, detector: DetectorIdentity, parameters: dict) -> bool:
+def _route_claim(cur, claim_id: str, detector: DetectorIdentity, parameters: dict, *, receipt_id: str) -> bool:
     # Same lock as upload attempt allocation. A fresh READ COMMITTED statement observes
     # any upload that won the lock first. Keep it through report, ticket and queue commit.
     cur.execute(
@@ -144,8 +145,9 @@ def _route_claim(cur, claim_id: str, detector: DetectorIdentity, parameters: dic
         f"""SELECT receipt.id, receipt.photo_count, claim.selected_lines, claim.customer_id,
                    claim.order_id, chat.session_id, {REPORT_INPUTS_DIGEST}, {REPORT_INPUTS_COLUMNS}
             {READY_RECEIPTS}
-            AND claim.id = %(claim)s FOR NO KEY UPDATE OF receipt""",
-        {**parameters, "claim": claim_id},
+            AND claim.id = %(claim)s AND receipt.id = %(receipt)s
+            FOR NO KEY UPDATE OF receipt""",
+        {**parameters, "claim": claim_id, "receipt": receipt_id},
     )
     row = cur.fetchone()
     if row is None:
@@ -174,10 +176,15 @@ def _route_claim(cur, claim_id: str, detector: DetectorIdentity, parameters: dic
            VALUES (%s, %s, %s, %s)""",
         (receipt_id, report.report_version, inputs_digest, report.verification_status),
     )
+    cur.execute(
+        """UPDATE public.claim_photo_receipts SET routing_attempts = 0, routing_next_attempt_at = NULL
+           WHERE id = %s AND routing_attempts > 0""",
+        (receipt_id,),
+    )
     return True
 
 
-def run_batch(dsn: str, detector: DetectorIdentity, *, batch_size: int) -> BatchResult:
+def run_batch(dsn: str, detector: DetectorIdentity, *, batch_size: int, retry_delay: float = 2) -> BatchResult:
     parameters = report_input_parameters(detector)
     completed = failed = 0
     with closing(psycopg2.connect(dsn, connect_timeout=5)) as conn, conn.cursor() as cur:
@@ -185,17 +192,34 @@ def run_batch(dsn: str, detector: DetectorIdentity, *, batch_size: int) -> Batch
             conn.set_session(isolation_level="READ COMMITTED")
             cur.execute("SET LOCAL statement_timeout = '10s'")
             cur.execute(
-                f"""SELECT claim.id {READY_RECEIPTS}
+                f"""SELECT claim.id, receipt.id, receipt.routing_attempts, {REPORT_INPUTS_DIGEST} {READY_RECEIPTS}
                     ORDER BY receipt.received_at, receipt.id LIMIT %(limit)s""",
                 {**parameters, "limit": batch_size},
             )
             candidates = cur.fetchall()
-        for (claim_id,) in candidates:
+        for claim_id, receipt_id, attempts, digest in candidates:
             try:
                 with conn:
                     cur.execute("SET LOCAL statement_timeout = '10s'")
-                    routed = _route_claim(cur, claim_id, detector, parameters)
-            except psycopg2.Error as exc:
+                    routed = _route_claim(cur, claim_id, detector, parameters, receipt_id=receipt_id)
+            except (psycopg2.Error, ValueError) as exc:
+                # The failed transaction rolled back the ticket and handoff together.
+                # Only defer this receipt if a peer hasn't routed or deferred it since selection.
+                with conn:
+                    cur.execute("SET LOCAL statement_timeout = '10s'")
+                    cur.execute(
+                        """UPDATE public.claim_photo_receipts
+                           SET routing_attempts = routing_attempts + 1,
+                               routing_next_attempt_at = clock_timestamp() +
+                                   make_interval(secs => LEAST(3600, %s::double precision *
+                                       power(2, LEAST(routing_attempts, 16))))
+                           WHERE id = %s AND routing_attempts = %s
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM public.claim_photo_routing_decisions
+                                 WHERE receipt_id = %s AND report_version = %s AND inputs_digest = %s
+                             )""",
+                        (retry_delay, receipt_id, attempts, receipt_id, parameters["report"], digest),
+                    )
                 logger.warning("Claim photo handoff deferred (%s).", type(exc).__name__)
                 failed += 1
             else:

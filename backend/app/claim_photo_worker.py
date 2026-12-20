@@ -15,22 +15,28 @@ from app import claim_photo_authenticity as authenticity, claim_photo_verificati
 from app import claim_photo_routing as routing
 from app import claim_credit_issuance as credit_issuance
 from app.config import settings
+from app.worker_monitor import Heartbeat, poll_delay
 
 logger = logging.getLogger(__name__)
 
 
-def _poll(name, process_batch, stop: Event, interval: float) -> None:
+def _poll(name, process_batch, stop: Event, interval: float, dsn: str) -> None:
+    heartbeat = Heartbeat(dsn, name)
+    failures = 0
     while not stop.is_set():
         try:
             result = process_batch()
         except psycopg2.Error as exc:
+            failures += 1
             logger.warning("Claim photo %s batch deferred (%s).", name, type(exc).__name__)
         else:
+            failures = 0
+            heartbeat.record()
             if result.completed or result.failed:
                 logger.info("Claim photo %s completed=%d retryable_failures=%d.", name, result.completed, result.failed)
                 if result.completed:
                     continue
-        stop.wait(interval)
+        stop.wait(poll_delay(interval, failures))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -46,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
         detector = authenticity.configured_detector()
         providers = [vision.BedrockVision(args.model) for _ in range(settings.claim_photo_worker_vision_concurrency)]
         with closing(psycopg2.connect(dsn, connect_timeout=5)) as conn, conn.cursor() as cur:
-            cur.execute("SELECT review_started_at FROM public.claim_photo_receipts LIMIT 0")
+            cur.execute("SELECT review_started_at, routing_attempts, routing_next_attempt_at FROM public.claim_photo_receipts LIMIT 0")
             cur.execute("SELECT inputs_digest FROM public.claim_photo_routing_decisions LIMIT 0")
             cur.execute("SELECT credit_reference FROM public.customer_credits LIMIT 0")
     except (ValueError, httpx.InvalidURL, psycopg2.Error) as exc:
@@ -58,11 +64,11 @@ def main(argv: list[str] | None = None) -> int:
     lanes = [
         ("fingerprint", partial(fingerprint.run_batch, dsn, track_review=True, **batch)),
         ("authenticity", partial(authenticity.run_batch, dsn, detector, require_fingerprints=True, **batch)),
-        ("routing", partial(routing.run_batch, dsn, detector.identity, batch_size=batch["batch_size"])),
+        ("routing", partial(routing.run_batch, dsn, detector.identity, **batch)),
         ("credit", partial(credit_issuance.run_batch, dsn, **batch)),
     ]
-    lanes.extend(("vision", partial(vision.run_batch, dsn, provider, required_detector=detector.identity, **batch))
-                 for provider in providers)
+    lanes.extend((f"vision-{index}", partial(vision.run_batch, dsn, provider, required_detector=detector.identity, **batch))
+                 for index, provider in enumerate(providers, 1))
     stop = Event()
     previous_handlers = {
         signum: signal.signal(signum, lambda *_: stop.set()) for signum in (signal.SIGTERM, signal.SIGINT)
@@ -70,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     logger.info("Claim photo worker started with %d vision lanes.", len(providers))
     try:
         with ThreadPoolExecutor(max_workers=len(lanes), thread_name_prefix="claim-photo") as executor:
-            futures = [executor.submit(_poll, name, process_batch, stop, settings.claim_photo_worker_poll_seconds)
+            futures = [executor.submit(_poll, name, process_batch, stop, settings.claim_photo_worker_poll_seconds, dsn)
                        for name, process_batch in lanes]
             try:
                 for future in as_completed(futures):

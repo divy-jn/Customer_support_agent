@@ -581,7 +581,7 @@ def prepare_staff_evidence(
         if routing_outcome:
             with closing(_connect_validated_target(target)) as conn, conn, conn.cursor() as cur:
                 if not claim_photo_routing._route_claim(
-                    cur, claim_id, detector.identity, report_input_parameters(detector.identity),
+                    cur, claim_id, detector.identity, report_input_parameters(detector.identity), receipt_id=str(receipt_id),
                 ):
                     raise HTTPException(503, "The disposable D07 receipt did not finish routing.")
             return evidence_handoff_state(receipt_id)

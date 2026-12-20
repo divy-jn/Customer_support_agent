@@ -18,7 +18,7 @@ from PIL import ExifTags, Image
 import psycopg2
 import pytest
 
-from app import claim_photo_vision as vision, llm_factory
+from app import claim_photo_vision as vision, llm_factory, worker_monitor
 from app.claim_photo_export import prepare_photo_jpeg
 from app.config import settings
 from scripts.rebuild_demo import DEFAULT_SCHEMA_PATH, main as rebuild_main, validate_demo_database_url
@@ -189,12 +189,14 @@ def test_provider_failure_allows_retry_and_completion_is_idempotent(test_postgre
     pending, = _checks(dsn, receipt)
     assert pending["status"] == "retryable" and pending["findings"] is None
     assert str(failure) not in caplog.text
+    assert worker_monitor.snapshot()["photos"]["retryable_checks"] == 1
 
     restored = FakeVision(_findings())
     restored.model_id = "fake-vision:replacement"
     assert vision.run_batch(dsn, restored) == vision.BatchResult(1, 0)
     complete, = _checks(dsn, receipt)
     assert complete["model_id"] == restored.model_id
+    assert worker_monitor.snapshot()["photos"]["retryable_checks"] == 0
     assert vision.run_batch(dsn, restored) == vision.BatchResult(0, 0)
     assert _checks(dsn, receipt) == [complete] and len(restored.calls) == 1
 
@@ -208,13 +210,16 @@ def test_active_lease_is_skipped_and_expired_lease_can_be_recovered(test_postgre
     with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
         assert vision._claim_receipt(cur, receipt["receipt_id"], provider.model_id, str(uuid4()))
     assert vision.run_batch(dsn, provider) == vision.BatchResult(0, 0)
+    assert worker_monitor.snapshot()["photos"]["active_leases"] == 1
     assert provider.calls == []
     with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
         cur.execute(
             "UPDATE public.claim_photo_vision_checks SET lease_expires_at = NOW() - interval '1 second' WHERE receipt_id = %s",
             (receipt["receipt_id"],),
         )
+    assert worker_monitor.snapshot()["photos"]["expired_leases"] == 1
     assert vision.run_batch(dsn, provider) == vision.BatchResult(1, 0)
+    assert worker_monitor.snapshot()["photos"]["expired_leases"] == 0
     assert len(provider.calls) == 1
 
 

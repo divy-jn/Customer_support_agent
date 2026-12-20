@@ -46,12 +46,21 @@ The revision on both images should match the clean checkout's commit. Restarting
 
 ## Enable automatic claim-photo processing
 
-Apply the additive `CLAIM PHOTO PROCESSING` section of
-`backend/scripts/schema.sql` to the deployment database through the existing
-database migration process. The earlier claim photo, fingerprint, vision,
-and authenticity sections must already be installed. The additive command
-for a local demo is `python -m scripts.rebuild_demo --add-claim-photo-processing`
-from `backend`, with `DEMO_DATABASE_URL` pointing to the demo database.
+Before upgrading the API and standalone worker, apply the additive
+`WORKER RECOVERY` section of `backend/scripts/schema.sql` through the existing
+migration process. It adds retry fields and a private heartbeat table.
+For older schemas, first apply the preceding claim photo sections including
+processing and routing, then `CLAIM RESOLUTION OFFERS` and
+`CLAIM REFUND RECONCILIATION` in file order. Fresh installs include these changes.
+For an up-to-date local demo, run `python -m scripts.rebuild_demo --add-worker-recovery`
+from `backend` with `DEMO_DATABASE_URL` pointing to the local demo. No reset is needed.
+
+Keep `CLAIM_PHOTO_WORKER_VISION_CONCURRENCY` and detector settings aligned on
+the API and worker. After startup, check **Admin → System Health → Claim workers**.
+Each task records a successful poll at most once every 30 seconds, including
+empty batches. A poll shows that a task ran even if individual jobs failed.
+Replicas share a timestamp per task, so use process logs to check each replica.
+If the dashboard cannot retrieve a new snapshot, it marks prior data as stale.
 
 Set `CLAIM_PHOTO_VISION_MODEL_ID` in `.env.prod` to an image-capable Bedrock
 model or inference profile permitted by the existing AWS credentials.
