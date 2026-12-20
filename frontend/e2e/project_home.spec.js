@@ -10,6 +10,7 @@ test("the public overview explains the project without starting a support sessio
   });
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toHaveAccessibleName("Customer Support Agent");
+  await expect.poll(() => page.locator("main img").evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
   const map = page.getByRole("figure");
   await map.getByRole("button", { name: "Orders", exact: true }).click();
   await expect(map.getByText(/Order tools check ownership/)).toBeVisible();
@@ -22,8 +23,13 @@ test("the public overview explains the project without starting a support sessio
   await page.getByRole("button", { name: "Cancel an order" }).click();
   await expect(path).toContainText("Confirm order");
   await expect(page.getByText(/Order #1043 shipped/)).toBeVisible();
+  await map.getByRole("button", { name: "Customer", exact: true }).click();
+  await expect(map.getByText(/customer picks a reason/)).toBeVisible();
   await page.getByRole("button", { name: "Ask for a human" }).click();
   await expect(path).toContainText("Agent joins");
+  await expect(map.getByText(/customer picks a reason/)).toBeHidden();
+  await map.getByRole("button", { name: "WebSocket" }).click();
+  await expect(map.getByText(/Automated replies pause/)).toBeVisible();
   await page.getByRole("button", { name: "Track an order" }).click();
   await expect(page.getByText(/TRK1042/)).toBeVisible();
   await page.getByRole("link", { name: "Try the demo" }).click();

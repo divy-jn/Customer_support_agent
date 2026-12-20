@@ -2,30 +2,43 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import AgentMap from "./AgentMap";
 import { Icon } from "./Icons";
 import styles from "./home.module.css";
+
+const chat = ["Chat", "Send request", "Next.js sends the message over a WebSocket. FastAPI checks who is signed in."];
+const route = ["LangGraph", "Find order", "The order agent identifies which order the customer means. If it’s unclear, it asks for more details."];
 
 const examples = [
   {
     label: "Track an order",
     question: "Where’s my order #1042?",
-    steps: [["LangGraph", "Order agent"], ["PostgreSQL", "Read order"], ["WebSocket", "Show status"]],
-    detail: "FastAPI checks the signed-in customer. The order agent looks up that customer’s order in PostgreSQL and builds the answer from the saved status and tracking number.",
     answer: "Order #1042 has shipped. Your tracking number is TRK1042.",
+    steps: [chat, route,
+      ["Orders", "Read order", "Order tools check ownership and read the shipping status and tracking number from PostgreSQL."],
+      ["Reply", "Show status", "The AI uses the saved order details to answer in the same chat."],
+    ],
   },
   {
     label: "Cancel an order",
     question: "Can I cancel order #1043?",
-    steps: [["LangGraph", "Order agent"], ["Customer", "Confirm order"], ["PostgreSQL", "Check eligibility"]],
-    detail: "The customer picks a reason and confirms the exact order. Only then does the database check ownership and shipment status under a lock. If the order has already shipped, it stays unchanged.",
+    action: "Customer selects a reason and confirms the order.",
     answer: "Order #1043 shipped before you confirmed. It can no longer be cancelled.",
+    steps: [chat, route,
+      ["Customer", "Confirm order", "The customer picks a reason and confirms the exact order. Asking a question alone cannot cancel it."],
+      ["PostgreSQL", "Check eligibility", "The database locks the order and checks its owner and current shipment status. If it has shipped, it stays unchanged."],
+    ],
   },
   {
     label: "Ask for a human",
     question: "I’m missing an item. Can I speak to a person?",
-    steps: [["LangGraph", "Request help"], ["FastAPI", "Open a ticket"], ["WebSocket", "Agent joins"]],
-    detail: "When the customer requests a person, the system links the conversation to a support ticket. A specialist can read the earlier messages and take over the same chat. Automated replies pause while the specialist is in charge.",
+    author: "Support specialist",
     answer: "I can see your report about the missing item. I’ll review the order with you.",
+    steps: [chat,
+      ["LangGraph", "Request help", "The agent recognises the request for a person and starts a handoff."],
+      ["FastAPI", "Open a ticket", "The system links the ticket to the conversation, so staff can read the earlier messages."],
+      ["WebSocket", "Agent joins", "The specialist takes over the same chat. Automated replies pause while they are in charge."],
+    ],
   },
 ];
 
@@ -34,29 +47,21 @@ export default function Walkthrough() {
   const example = examples[index];
   return (
     <section className={styles.design} id="design" aria-labelledby="design-title">
-      <p className={styles.eyebrow}>System design</p>
       <h2 id="design-title">How it works</h2>
-      <p>Choose a sample request to follow it through the system. These examples use fictional data.</p>
+      <p>Pick a sample conversation. All order details here are fictional.</p>
       <div role="group" aria-label="Sample request" className={styles.options}>
         {examples.map(({ label }, i) => (
           <button key={label} type="button" aria-pressed={i === index}
             onClick={() => setIndex(i)}>{label}</button>
         ))}
       </div>
-      <div className={styles.example} aria-live="polite" aria-atomic="true">
-        <div className={styles.dialogue}>
+      <div className={styles.example}>
+        <div className={styles.dialogue} aria-live="polite" aria-atomic="true">
           <p><strong>Customer</strong>{example.question}</p>
-          <p><strong>{index === 2 ? "Support specialist" : "AI agent"}</strong>{example.answer}</p>
+          {example.action && <small>{example.action}</small>}
+          <p><strong>{example.author || "AI agent"}</strong>{example.answer}</p>
         </div>
-        <div>
-          <ol aria-label="Request path" className={styles.path}>
-            <li><span>Next.js</span>Chat</li>
-            {example.steps.map(([system, label]) => (
-              <li key={label}><span>{system}</span>{label}</li>
-            ))}
-          </ol>
-          <p>{example.detail}</p>
-        </div>
+        <AgentMap key={example.label} steps={example.steps} />
       </div>
       <Link href="/support" className={styles.open}>Try it in customer chat <Icon name="diagonal" /></Link>
     </section>
