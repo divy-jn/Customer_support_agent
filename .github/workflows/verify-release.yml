@@ -1,74 +1,19 @@
 name: Verify hosted release
 
+# EC2 waits for all checks on main. Only dispatch after rollout, never on CI completion.
 on:
-  workflow_run:
-    workflows: ["Continuous Integration"]
-    types: [completed]
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   public-pages:
-    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 18
-    env:
-      EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+    timeout-minutes: 5
     steps:
-      - name: Wait for the EC2 deployment timer and verify public pages
-        run: |
-          python - <<'PY'
-          from html.parser import HTMLParser
-          import json, os, time
-          from urllib.error import URLError
-          from urllib.request import Request, urlopen
-
-          class Page(HTMLParser):
-              def __init__(self):
-                  super().__init__()
-                  self.links, self.text = set(), []
-              def handle_starttag(self, tag, attrs):
-                  if tag == "a":
-                      self.links.add(dict(attrs).get("href"))
-              def handle_data(self, data):
-                  self.text.append(data.strip())
-
-          origin = "https://csa.divyjain.me"
-          expected = os.environ["EXPECTED_SHA"]
-          def get(path):
-              start = time.monotonic()
-              req = Request(origin + path, headers={"Cache-Control": "no-cache", "User-Agent": "CSA-release-check"})
-              with urlopen(req, timeout=10) as response:
-                  if response.status != 200 or response.url != origin + path:
-                      raise RuntimeError(f"Unexpected response for {path}")
-                  body = response.read().decode()
-              print(f"{path} returned 200 in {time.monotonic() - start:.2f}s", flush=True)
-              return body
-
-          deadline = time.monotonic() + 900
-          while time.monotonic() < deadline:
-              try:
-                  health = json.loads(get("/health"))
-                  if health.get("git_sha") == expected and health.get("status") == "healthy" and health.get("supabase_connected"):
-                      print(f"Healthy revision {expected}")
-                      break
-                  print("Waiting for the checked revision and database connection", flush=True)
-              except (URLError, TimeoutError, ValueError, RuntimeError) as exc:
-                  print("Health check deferred", type(exc).__name__, flush=True)
-              time.sleep(20)
-          else:
-              raise SystemExit("Timed out waiting for the checked revision")
-
-          portals = {"/support": "Sign in for support", "/agent": "Staff sign-in", "/admin": "Administrator sign-in"}
-          home = Page()
-          home.feed(get("/"))
-          if not portals.keys() <= home.links:
-              raise SystemExit("Missing homepage portal links")
-          for path, heading in portals.items():
-              page = Page()
-              page.feed(get(path))
-              if heading not in page.text:
-                  raise SystemExit(f"Missing sign-in heading on {path}")
-          PY
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the selected revision is already live
+        run: timeout 180 python3 -I deploy/verify_release.py "$GITHUB_SHA"

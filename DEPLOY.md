@@ -75,6 +75,79 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml --profile claim-p
 Outside Compose, run `python -m app.claim_photo_worker` from `backend` with the
 same environment. [Worker configuration and receipt progress](docs/ARCHITECTURE.md#automatic-claim-photo-processing)
 
+## EC2 release guards
+
+The production timer runs `/usr/local/bin/intellisupport-main` as `ubuntu` against
+`/home/ubuntu/app`. It checks the remote main revision and all CI checks before
+and after building. A GitHub job waiting for that very deployment creates a
+cycle. Keep `verify-release.yml` manual. The automatic check runs on EC2 after
+Compose starts the new containers, inside the existing rollback trap.
+
+### Install once on the existing host
+
+Use the reviewed release containing these files. From the clean, deployed
+checkout (after the first merge), run as `ubuntu`
+
+```sh
+cd /home/ubuntu/app
+git status --short
+git rev-parse HEAD
+python3 -I deploy/verify_release.py "$(git rev-parse HEAD)" &&
+  python3 -I deploy/install_release_guards.py
+```
+
+Read the displayed diff, then type `INSTALL`. The installer takes the existing
+deployment lock, checks the host script structure and Bash syntax, backs up
+the original and replaces it atomically. It leaves the timer, CI validator,
+Docker configuration and current containers alone. If the lock is busy, wait
+for the current run. If the script differs, review the drift before proceeding.
+To undo the installation while the service is idle, restore the printed backup
+under the same lock with `flock -n ~/.local/state/intellisupport/lock sudo cp -a BACKUP /usr/local/bin/intellisupport-main`.
+The manual GitHub check remains available independently.
+
+### Approve a database migration
+
+An ordinary code release needs no approval file. Changes to either production
+Compose file or Caddy still stop deployment, even with a valid schema approval.
+For a schema change, inspect the exact revisions on EC2
+
+```sh
+cd /home/ubuntu/app
+git fetch origin main
+old=$(git rev-parse HEAD)
+next=$(git rev-parse FETCH_HEAD)
+printf 'From %s to %s\n' "$old" "$next"
+git diff "$old" "$next" -- backend/scripts/schema.sql
+```
+
+Apply the reviewed migration separately, verify it on the target database and
+confirm that the prior app still works during rollout or rollback. Only then,
+in the same shell, record that exact pair. This step allows the next timer run
+to deploy. It never executes SQL.
+
+```sh
+printf '%s %s\n' "${old:?}" "${next:?}" | sudo install -o root -g root -m 0644 /dev/stdin /etc/intellisupport-schema-approval
+```
+
+The root-owned approval expires after 24 hours. It is checked before the build
+and again before startup. A different base or target needs fresh approval.
+Revoke it after rollout or to stop a retry with
+`sudo rm -f /etc/intellisupport-schema-approval`. Application rollback does
+not revert database changes.
+
+### Verify a rollout
+
+The timer checks roughly every minute and backs off five minutes after a CI
+block. Keep the 40-minute systemd limit for builds, the 180-second Compose
+startup limit and a separate 180-second cap for public checks. The verifier
+retries for up to two minutes plus the final request batch. It checks the
+healthy revision, Supabase connection, homepage links and all three sign-in
+headings. Failure triggers the existing rollback. Check
+`journalctl -u intellisupport-main.service -n 40 --no-pager` and the live SHA.
+Only after the SHA is live, use **Actions > Verify hosted release > Run workflow**
+on that revision for an independent GitHub check. Running it early can block
+the timer again. No deployment or AWS credentials are needed by this workflow.
+
 ## Verify the release
 
 1. When tracing is configured, check the startup log for `LangSmith tracing enabled project=`, the expected endpoint, and `api_key_set=True`. Send a synthetic chat and open the new LangGraph run. Match its `git_sha` metadata to the build and check `chat_inputs` and `chat_outputs`. An intentionally disabled installation logs `LangSmith tracing disabled`.
