@@ -16,7 +16,7 @@ from app.dependencies import (
     verify_admin_key, verify_agent_token, verify_customer_token, verify_any_token,
     verify_operator_access, verify_staff_directory,
 )
-from app.customer_history import router as customer_history_router
+from app.customer_history import router as customer_history_router, staff_router as staff_history_router
 from app.claim_photo_report import router as claim_photo_report_router
 from app.claim_photo_status import router as claim_photo_status_router
 from app.claim_photos import router as claim_photos_router
@@ -58,6 +58,7 @@ from app.llm_factory import MODEL_CHOICES, SETTINGS_FILE, resolve_model
 
 router = APIRouter()
 router.include_router(customer_history_router)
+router.include_router(staff_history_router)
 router.include_router(claim_photos_router)
 router.include_router(claim_photo_report_router)
 router.include_router(claim_photo_status_router)

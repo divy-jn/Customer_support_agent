@@ -185,3 +185,93 @@ test("agent dashboard uses the existing test administrator login", async ({ page
   await expect(page.getByRole("heading", { name: "Support overview" })).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("intellisupport_staff_role"))).toBe("admin");
 });
+
+test("customer can resume a saved chat, sign back in and explicitly start fresh", async ({ page }) => {
+  const { token } = await mockSignIn(page, customer, "customer");
+  const paths = [];
+  const sent = [];
+  const messages = [{ role: "agent", content: "Earlier reply" }];
+  await page.routeWebSocket(/\/ws\/chat(?:\?|\/)/, socket => {
+    const url = new URL(socket.url());
+    expect(url.searchParams.get("token")).toBe(token);
+    paths.push(url.pathname);
+    const resumed = url.pathname === "/ws/chat/previous";
+    socket.onMessage(raw => sent.push([url.pathname, JSON.parse(raw).message]));
+    socket.send(JSON.stringify({
+      type: "system", session_id: resumed ? "previous" : "fresh", history: resumed ? messages : [],
+    }));
+  });
+  await page.route("**/api/v1/customers/17/history", route => route.fulfill({ json: {} }));
+  await page.route("**/api/v1/me/conversations", route => route.fulfill({ json: {
+    items: [{ id: 42, preview: "Delivery question", started_at: "2026-10-01T12:00:00Z" }],
+  } }));
+  await page.route("**/api/v1/me/conversations/42", route => {
+    expect(route.request().headers().authorization).toBe("Bearer " + token);
+    return route.fulfill({ json: { session_id: "previous", messages } });
+  });
+
+  await page.goto("/support");
+  await submitSignIn(page);
+  const history = page.getByRole("button", { name: "View history for Gina" });
+  const composer = page.getByRole("textbox", { name: "Your message" });
+  await composer.fill("draft");
+  await history.click();
+  await page.getByRole("button", { name: /Delivery question/ }).click();
+  const resume = page.getByRole("button", { name: "Continue chat" });
+  page.once("dialog", dialog => dialog.dismiss());
+  await resume.click();
+  await expect(resume).toBeVisible();
+  expect(paths).toEqual(["/ws/chat"]);
+  page.once("dialog", dialog => dialog.accept());
+  await resume.click();
+  await expect(page.getByRole("main").getByText("Earlier reply")).toBeVisible();
+  await expect(composer).toHaveValue("");
+  await composer.fill("Any updates?");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect.poll(() => sent).toEqual([["/ws/chat/previous", "Any updates?"]]);
+
+  await page.getByRole("button", { name: "End Chat" }).click();
+  await submitSignIn(page);
+  await expect(page.getByRole("main").getByText("Earlier reply")).toBeVisible();
+  await history.click();
+  await page.getByRole("button", { name: /Delivery question/ }).click();
+  await page.getByRole("button", { name: "Return to current chat" }).click();
+  await history.click();
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("dialog").getByRole("button", { name: "New Chat" }).click();
+  await expect.poll(() => paths).toEqual(["/ws/chat", "/ws/chat/previous", "/ws/chat/previous", "/ws/chat"]);
+  await expect(page.getByText("Earlier reply")).toHaveCount(0);
+});
+
+test("staff can browse disconnected chats by customer and across pages", async ({ page }) => {
+  const { token } = await mockSignIn(page, { role: "agent", email }, "staff");
+  await page.route("**/api/v1/customers**", route => route.fulfill({
+    json: route.request().url().endsWith("/history") ? { recent_orders: [], recent_tickets: [] } : [customer],
+  }));
+  const chat = { id: 42, customer_id: 17, customer_name: "Gina", preview: "Old delivery", started_at: "2026-10-01T12:00:00Z" };
+  await page.route("**/api/v1/dashboard/conversations**", route => {
+    expect(route.request().headers().authorization).toBe("Bearer " + token);
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/42")) return route.fulfill({ json: {
+      messages: [{ role: "agent", content: "Delivery confirmed" }],
+    } });
+    if (url.searchParams.get("customer_id") === "17" || url.searchParams.get("before") === "43") {
+      return route.fulfill({ json: { items: [chat] } });
+    }
+    return route.fulfill({ json: { items: [{ ...chat, id: 43, customer_id: 18, customer_name: "Jordan", preview: "Refund question" }], next: 43 } });
+  });
+
+  await page.goto("/agent/customers");
+  await submitSignIn(page);
+  await page.getByRole("button", { name: /Gina/ }).click();
+  await page.getByRole("link", { name: "View chat history" }).click();
+  await page.getByRole("button", { name: /Old delivery/ }).click();
+  await expect(page.getByText("Delivery confirmed")).toBeVisible();
+  await page.getByRole("link", { name: "Show all customers" }).click();
+  await expect(page.getByText("Refund question")).toBeVisible();
+  await expect(page.getByText("Delivery confirmed")).toHaveCount(0);
+  await page.getByRole("button", { name: "Older chats" }).click();
+  await expect(page.getByText("Old delivery")).toBeVisible();
+  await page.getByRole("button", { name: "Newer chats" }).click();
+  await expect(page.getByText("Refund question")).toBeVisible();
+});

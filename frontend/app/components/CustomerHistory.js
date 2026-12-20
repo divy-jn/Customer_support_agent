@@ -87,7 +87,7 @@ function SavedChats({ token, open }) {
   );
 }
 
-function HistoryDetail({ entry, token, back }) {
+function HistoryDetail({ entry, token, back, sessionId, onContinue }) {
   const { data, notice } = useHistoryRead(entry.path, token);
   return (
     <section className="space-y-4 break-words text-sm">
@@ -96,7 +96,12 @@ function HistoryDetail({ entry, token, back }) {
       {notice}
       {data?.messages && (
         <>
-          <p className="text-xs text-[var(--text-secondary)]">Read-only transcript</p>
+          {data.session_id && (
+            <button type="button" className="ui-button ui-button-primary w-full px-3 py-2"
+              onClick={() => onContinue(data.session_id)}>
+              {data.session_id === sessionId ? "Return to current chat" : "Continue chat"}
+            </button>
+          )}
           {!data.messages.length && <p>No saved messages.</p>}
           {data.messages.map((message, i) => (
             <div key={i} className="space-y-1 rounded-lg bg-[var(--bg-subtle)] p-3">
@@ -120,7 +125,7 @@ function HistoryDetail({ entry, token, back }) {
   );
 }
 
-export default function CustomerHistory({ customer, history, error, onClose, onRetry, token, onOrder, onReturn, disabled, newChat }) {
+export default function CustomerHistory({ customer, history, error, onClose, onRetry, token, onOrder, onReturn, disabled, newChat, sessionId, onContinue }) {
   const [showPayments, setShowPayments] = useState(false);
   const [entry, setEntry] = useState(null);
   const panelRef = useRef(null);
@@ -187,7 +192,7 @@ export default function CustomerHistory({ customer, history, error, onClose, onR
         </button>
       </div>
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-5">
-        {entry && <HistoryDetail entry={entry} token={token} back={() => setEntry(null)} />}
+        {entry && <HistoryDetail entry={entry} token={token} sessionId={sessionId} onContinue={onContinue} back={() => setEntry(null)} />}
         <div hidden={!!entry} className="space-y-5">
           {customer && (
             <div className="space-y-0.5 border-b border-[var(--border-subtle)] pb-4">

@@ -77,6 +77,9 @@ def _restore_transcript(transcript: list[dict]) -> list[dict]:
     """Keep historical receipts, dropping action cards without a live claim."""
     history = []
     for entry in transcript:
+        if (not isinstance(entry, dict) or entry.get("role") not in ("customer", "agent")
+                or not isinstance(entry.get("content"), str)):
+            continue
         approval = entry.get("approval")
         if isinstance(approval, dict) and (approval.get("status") or "pending") in {
             "pending", "ambiguous", "executing",

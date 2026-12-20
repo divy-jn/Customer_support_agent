@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SkeletonTable } from "../../components/LoadingSkeleton";
 import { API_BASE } from "../../lib/api";
@@ -261,6 +262,9 @@ export default function CustomersPage() {
                     <p className="mt-2 text-xs text-[var(--text-quiet)]">
                       Customer #{selectedCustomer.id}{selectedCustomer.created_at ? ` · Since ${displayDate(selectedCustomer.created_at)}` : ""}
                     </p>
+                    <Link className="ui-link mt-2 inline-block text-sm" href={"/agent/history?customer_id=" + selectedCustomer.id}>
+                      View chat history
+                    </Link>
                   </div>
                 </div>
               </div>
