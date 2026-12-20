@@ -2081,6 +2081,11 @@ CREATE TABLE IF NOT EXISTS public.customer_credits (
 );
 ALTER TABLE public.customer_credits ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.customer_credits FROM PUBLIC, anon, authenticated, service_role;
+-- Only a specialist's explicit demo action can link a simulated settlement.
+ALTER TABLE public.claim_resolution_acceptances
+    ADD COLUMN IF NOT EXISTS simulated_refund_reference text UNIQUE
+        REFERENCES public.payment_compensation_records(compensation_reference) DEFERRABLE INITIALLY DEFERRED,
+    ADD COLUMN IF NOT EXISTS simulated_refund_at timestamptz;
 -- END CLAIM RESOLUTION OFFERS
 
 -- BEGIN CLAIM REFUND RECONCILIATION

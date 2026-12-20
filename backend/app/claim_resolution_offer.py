@@ -195,6 +195,7 @@ def _quote(cur, claim_id: UUID, customer_id: int, lines: list[dict]) -> Quote | 
            FROM public.claim_resolution_acceptances accepted
            CROSS JOIN LATERAL jsonb_each_text(accepted.line_amounts) part
            WHERE accepted.order_id = %s AND accepted.issued_credit_reference IS NULL
+             AND accepted.simulated_refund_reference IS NULL
            GROUP BY accepted.claim_id""",
         (order_id, order_id),
     )
@@ -314,7 +315,7 @@ def _customer_choice(cur, recorded: ResolutionAcceptance) -> ResolutionAcceptanc
     if not isinstance(recorded.option, SourceRefund):
         return recorded
     cur.execute(
-        """SELECT ticket.status FROM public.claim_resolution_acceptances accepted
+        """SELECT ticket.status, accepted.simulated_refund_at FROM public.claim_resolution_acceptances accepted
            JOIN public.tickets ticket ON ticket.id = accepted.refund_reconciliation_ticket_id
            WHERE accepted.claim_id = %s""",
         (str(recorded.claim_id),),
@@ -322,6 +323,8 @@ def _customer_choice(cur, recorded: ResolutionAcceptance) -> ResolutionAcceptanc
     row = cur.fetchone()
     if row is None:
         return recorded
+    if row[1] is not None:
+        return recorded.model_copy(update={"message": "Demo refund settled. No real money moved."})
     message = (
         "Your refund request was queued for specialist review."
         if row[0] in {"closed", "closed_inactivity"} else QUEUED_MESSAGE

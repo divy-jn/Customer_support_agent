@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     supabase_url: str = Field(..., alias="SUPABASE_URL")       # required, validated below
     supabase_key: str = Field(..., alias="SUPABASE_KEY")       # server-only database credential
     # Each secret opts this deployment into public access to that shared account.
+    demo_refund_simulation: bool = Field(default=False, alias="DEMO_REFUND_SIMULATION")
     demo_customer_password: SecretStr = Field(default=SecretStr(""), alias="DEMO_CUSTOMER_PASSWORD", repr=False)
     demo_agent_password: SecretStr = Field(default=SecretStr(""), alias="DEMO_AGENT_PASSWORD", repr=False)
     demo_admin_password: SecretStr = Field(default=SecretStr(""), alias="DEMO_ADMIN_PASSWORD", repr=False)

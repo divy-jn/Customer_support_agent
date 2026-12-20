@@ -73,3 +73,19 @@ def ticket(ticket_id: RecordId, response: Response, owner: Customer):
     if not rows:
         raise HTTPException(404, "Ticket unavailable.")
     return rows[0]
+
+
+@router.get("/resolutions")
+def resolutions(response: Response, owner: Customer, offset: int = Query(0, ge=0, le=2**31 - 1)):
+    """Return only this customer's accepted claims, including receipts from older chats."""
+    rows = _read(response, """
+        SELECT a.claim_id, a.order_id, a.amount_inr::text AS amount_inr,
+               a.acceptance->>'accepted_at' AS accepted_at,
+               a.acceptance->'option' AS option, a.acceptance->>'message' AS message
+        FROM public.claim_resolution_acceptances a
+        JOIN public.order_triage_claims c ON c.id = a.claim_id AND c.order_id = a.order_id
+        WHERE c.customer_id = %s
+        ORDER BY (a.acceptance->>'accepted_at')::timestamptz DESC, a.claim_id DESC
+        LIMIT %s OFFSET %s
+    """, (owner, PAGE_SIZE + 1, offset))
+    return {"items": rows[:PAGE_SIZE], "next": offset + PAGE_SIZE if len(rows) > PAGE_SIZE else None}

@@ -92,6 +92,7 @@ def add_staff_details(tickets: list[dict]) -> None:
             """SELECT ticket.id, jsonb_build_object(
                        'acceptance_id', accepted.acceptance->>'acceptance_id',
                        'claim_id', accepted.claim_id,
+                       'simulated_refund_at', accepted.simulated_refund_at,
                        'payment_id', payment.id,
                        'payment_reference', accepted.payment_reference,
                        'amount_inr', accepted.amount_inr::text,
@@ -110,7 +111,12 @@ def add_staff_details(tickets: list[dict]) -> None:
 
     for ticket in tickets:
         if refund := details.get(ticket["id"]):
+            settled_at = refund.pop("simulated_refund_at")
             ticket["refund_reconciliation"] = refund
+            if settled_at:
+                ticket["simulated_refund_at"] = settled_at
+            if settings.demo_refund_simulation and refund["payment_reference"].startswith("DEMO-D"):
+                ticket["demo_refund"] = True
             allocations = ", ".join(
                 f"{line_id} (INR {amount})" for line_id, amount in refund["line_amounts"].items()
             )

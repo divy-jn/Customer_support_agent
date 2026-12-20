@@ -60,18 +60,27 @@ flowchart TD
 
 A customer can attach a photo to a claim in [chat](frontend/app/components/ClaimPhotoUpload.js). The [photo worker](backend/app/claim_photo_worker.py) processes receipts. [Review routing](backend/app/claim_photo_routing.py) can direct a case to a specialist. A completed review alone does not guarantee compensation.
 
-The following is the **backend API contract**. The current chat UI supports evidence upload and review status. It does not yet include an end-to-end offer selection and confirmation screen.
+After photo verification, [Order help](frontend/app/components/ClaimResolution.js) shows available resolutions, affected items, quantities, the eligible amount in INR and the terms for each choice. Review one option and confirm it separately. Open **Support history → Refunds and credits** to revisit a recorded choice after leaving chat. A transaction timeline shows each stage of the same amount. The demo never transfers real money.
 
 | Customer-scoped operation | What it establishes |
 | --- | --- |
 | `GET /api/v1/claims/{claim_id}/resolution-offer` | Returns the next review step, an existing acceptance or eligible options with affected items, quantities, INR amount and terms. |
 | `POST /api/v1/claims/{claim_id}/resolution-offer/confirm` | Records an explicit choice and reserves the affected lines. Send the option’s `confirmation_reference` in JSON and a UUID in the `Idempotency-Key` header. |
+| `GET /api/v1/me/resolutions?offset=0` | Lists the signed-in customer's accepted claims in pages of ten. |
+| `GET /api/v1/claims/{claim_id}/resolution-history` | Shows when the choice was recorded, a refund was queued or simulated, or a credit was issued and when it expires. |
 | `GET /api/v1/claims/{claim_id}/resolution-credit` | Checks the credit status. Show the issued reference and expiry only after issuance. |
 
 Retry a lost confirmation response with the same key and reference. If the server returns changed terms, review the new offer and ask for fresh confirmation. See the [offer implementation](backend/app/claim_resolution_offer.py) and [contract tests](backend/tests/test_claim_resolution_offer.py).
 
 - **Store credit** — [credit issuance](backend/app/claim_credit_issuance.py) runs separately from acceptance. A recorded choice can still be waiting for issuance.
 - **Original payment method** — the [reconciliation poller](backend/app/claim_refund_reconciliation.py) links the acceptance to a billing ticket titled **Original-method refund reconciliation**. Staff review the payment, amount and affected lines. Queueing does not initiate or settle a provider refund.
+
+### Try a simulated refund
+
+1. Use an empty local demo database with the latest schema. In `backend/`, run `python -m scripts.seed_database --enable-demo-compensation` instead of the regular seed command. Only new synthetic captured payments are marked as having complete compensation history. Existing records stay unchanged.
+2. Set `DEMO_REFUND_SIMULATION=true` on the local API. Start the API and photo worker. For existing local schemas, apply `python -m scripts.rebuild_demo --add-claim-resolution-offers` and `python -m scripts.rebuild_demo --add-claim-refund-reconciliation` before running the new API. Existing payments still need verified compensation history.
+3. As a customer, confirm an eligible original-payment offer. As a specialist, open the billing ticket in **Agent → Support tickets**. Review the accepted amount and items, then select **Review demo refund** and **Confirm simulated refund**. The server validates the accepted payment and allocations under a lock. Retries return the same receipt.
+4. Refresh the customer's history. Closing a ticket alone leaves the refund unsettled. Store credit is issued independently by the worker. No payment provider is involved.
 
 ## Local setup
 

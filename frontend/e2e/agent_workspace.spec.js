@@ -94,3 +94,31 @@ test("ticket lookup distinguishes missing and failed requests", async ({ page })
   await search.click();
   await expect(page.getByRole("main").getByRole("alert")).toHaveText("Could not open the ticket. Please try again.");
 });
+
+test("staff explicitly review a demo refund and receive its receipt", async ({ page }) => {
+  const ticket = {
+    id: 17, status: "escalated", subject: "Original-method refund reconciliation", priority: "medium",
+    type: "billing", customer_id: 17, demo_refund: true,
+    refund_reconciliation: {
+      amount_inr: "400.50", acceptance_id: "0104726e-aaad-43d6-82e4-3c4cdb87da5f",
+      items: [{ name: "Headphones", quantity: 2, line_id: 18 }], line_amounts: { 18: "400.50" },
+    },
+  };
+  let count = 0;
+  await page.route("**/api/v1/tickets?*", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/v1/tickets/17", (route) => route.fulfill({ json: ticket }));
+  await page.route("**/api/v1/tickets/17/photo-receipts", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/v1/tickets/17/simulate-refund", (route) => {
+    count++;
+    expect(route.request().postDataJSON()).toEqual({ acceptance_id: ticket.refund_reconciliation.acceptance_id });
+    return route.fulfill({ json: { status: "refund_settled", at: "2026-12-20T11:00:00Z" } });
+  });
+  await openAgentPage(page, "/agent/tickets");
+  await page.getByRole("textbox", { name: "Ticket number" }).fill("17");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await page.getByRole("button", { name: "Review demo refund" }).click();
+  expect(count).toBe(0);
+  await page.getByRole("button", { name: "Confirm simulated refund" }).click();
+  await expect(page.getByText("Demo refund settled. No real money moved.")).toBeVisible();
+  expect(count).toBe(1);
+});
