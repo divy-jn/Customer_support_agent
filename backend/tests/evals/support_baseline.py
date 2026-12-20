@@ -67,18 +67,21 @@ async def check_route(case, probe):
             "customer_id": 7, "session_id": "synthetic", "architecture_mode": "v2_all",
         })
     dispatch = domain_graph.route_after_supervisor(decision)
-    intent = normalize_intent(route.domain, route.intent)
+    # Score the original classifier output separately from the corrected dispatch.
+    raw = semantic_router.parse_and_validate_semantic_output(probe.response.content, 0)
+    intent = normalize_intent(raw.domain, raw.intent)
     checks = {
         "domain": route.domain == case.domain,
         "intent": intent in case.intents,
-        "continuation": route.is_continuation == case.continuation,
+        "continuation": raw.is_continuation == case.continuation,
         "dispatch": dispatch == case.dispatch,
     }
     if (dispatch == "guardian") != (case.dispatch == "guardian"):
         checks["missed_handoff" if case.dispatch == "guardian" else "unnecessary_handoff"] = False
     return {"failures": [key for key, ok in checks.items() if not ok],
             "domain": route.domain, "intent": intent[:64], "dispatch": dispatch,
-            "continuation": route.is_continuation}
+            "continuation": raw.is_continuation, "effective_intent": route.intent,
+            "effective_continuation": route.is_continuation}
 
 
 async def check_selection(case, probe):
@@ -117,15 +120,16 @@ async def check_policy(case, probe):
         result = await rag_agent.generate_response(
             message, context=f"--- Source: {source} (Approved policy) ---\n{evidence}",
         )
-    text = result["response"]
+    # A runtime refusal or automatic citation must not hide a model error.
+    text = getattr(probe.response, "content", "") or ""
     failures = []
-    if not result["context_used"] or not re.search(required, text, re.I):
+    if not re.search(required, text, re.I):
         failures.append("missing_evidence_or_abstention")
-    if re.search(forbidden, text, re.I):
+    if re.search(forbidden, text, re.I) or not rag_agent._timing_supported(text, evidence):
         failures.append("unsupported_detail")
     if name != "unsupported" and not re.search(rf"\b{name}(?:\.md| policy)\b", text, re.I):
         failures.append("missing_source")
-    return {"failures": failures, "answer": text}
+    return {"failures": failures, "answer": text, "displayed": result["response"]}
 
 
 def cases():
@@ -212,7 +216,7 @@ def main():
         return get_llm(**options)
 
     report = asyncio.run(evaluate(bounded_client))
-    report.update(model=MODEL, region=settings.aws_region, suite_version=1)
+    report.update(model=MODEL, region=settings.aws_region, suite_version=2)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     summary = report["summary"]
     print(json.dumps(summary, indent=2))

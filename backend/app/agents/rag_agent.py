@@ -8,6 +8,7 @@ explicitly says it doesn't have the information.
 
 import asyncio
 import logging
+import re
 from app.rag.retriever import retrieve_as_context
 from app.llm_factory import get_llm, model_for_telemetry
 from app.middleware.tracking import track_llm_call
@@ -22,6 +23,35 @@ RETRIEVAL_TIMEOUT_SECONDS = 5
 
 RAG_SYSTEM_PROMPT = GLOBAL_SYSTEM_POLICY + "\n\n" + render_skill_prompt(RAGSkill)
 RAG_SYSTEM_PROMPT += "\n\nCONTEXT:\n{context}"
+
+
+_WINDOW = re.compile(r"\b(\d+)\s*[- ]?(?:calendar |business |working )?(days?|months?|years?|din)\b", re.I)
+_START = re.compile(
+    r"\b(?:from|after|since|following|starting (?:on|at))\s+(?:(?:the|your|original|date|day|of|order|was|is|it|you|receive|received)\s+)*"
+    r"(purchas(?:e|ed)|delivery|delivered|receipt|approval|approved|issuance|issued)\b", re.I,
+)
+
+
+def _timing_supported(answer: str, context: str) -> bool:
+    """Check explicit numeric windows and their start events in the same evidence sentence."""
+    def windows(sentence):
+        return {(n, unit.lower().rstrip("s").replace("din", "day")) for n, unit in _WINDOW.findall(sentence)}
+
+    def starts(sentence):
+        return {word.lower() for word in _START.findall(sentence)}
+
+    def sentences(text):
+        return re.split(r"[.!?\n]+", text.replace("*", "").replace("_", " "))
+
+    evidence = [(windows(s), starts(s)) for s in sentences(context) if not s.startswith("--- Source:")]
+    for sentence in sentences(answer):
+        events = starts(sentence)
+        durations = windows(sentence)
+        if events and not any(events <= e and durations <= w for w, e in evidence):
+            return False
+        if any(not any(duration in w for w, _ in evidence) for duration in durations):
+            return False
+    return True
 
 
 def get_rag_llm():
@@ -94,9 +124,18 @@ async def generate_response(
                 raise ValueError("Empty model response")
             tracker["output_text"] = response.content
 
+        sources = _extract_sources(context)
+        if not _timing_supported(response.content, context):
+            return {
+                "response": "I couldn't verify the exact timing in the policy. Would you like a support agent to check?",
+                "sources": [], "context_used": False,
+            }
+        answer = response.content.strip()
+        if len(sources) == 1 and sources[0].casefold() not in answer.casefold():
+            answer += f"\n\nSource: {sources[0]}"
         return {
-            "response": response.content,
-            "sources": _extract_sources(context),
+            "response": answer,
+            "sources": sources,
             "context_used": True,
         }
     except Exception as e:

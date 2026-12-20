@@ -6,7 +6,7 @@ Outputs a strictly typed SemanticRouteResult.
 
 import json
 import time
-from app.agents.routing_policy import SEMANTIC_INTENTS
+from app.agents.routing_policy import SEMANTIC_INTENTS, is_hinglish_eta
 from app.llm_factory import get_llm, model_for_telemetry
 from app.middleware.tracking import track_llm_call
 from app.models import SemanticRouteResult, RouterDiagnostics, RouterFailureType
@@ -44,6 +44,9 @@ Definitions:
 Choose exactly one intent from the list for the selected domain. If uncertain
 about the specific intent, use the closest listed value for that domain.
 If uncertain about the domain, use "unknown" for both domain and intent.
+
+Set is_continuation to true only if the message depends on a prior turn. With no history or a new topic use false.
+Use track_order for arrival estimates, including "kab tak aayega?". Use delivery_issue for a reported problem.
 
 Allowed intents by domain:
 """ + "\n".join(f"- {domain}: {', '.join(intents)}" for domain, intents in SEMANTIC_INTENTS.items())
@@ -136,10 +139,14 @@ async def classify_semantic_intent(message: str, conversation_history: list[dict
     Classify the message and output a strongly typed SemanticRouteResult.
     Catches and safely categorizes system exceptions (transport, auth, rate limit, etc.).
     """
-    # Pass recent 6 turns for conversational disambiguation
+    # Chat persists the current message before routing. Include it only once.
+    history = conversation_history or []
+    if history and history[-1].get("role") in {"customer", "user"} and history[-1].get("content") == message:
+        history = history[:-1]
+    recent = [turn for turn in history[-6:] if turn.get("role") in
+              {"user", "customer", "assistant", "agent"} and str(turn.get("content") or "").strip()]
     context = ""
-    if conversation_history:
-        recent = conversation_history[-6:]
+    if recent:
         context = "Recent conversation context:\n"
         for msg in recent:
             role = msg.get("role", "unknown")
@@ -162,7 +169,12 @@ Classify this message and respond with a JSON object."""
             tracker["output_text"] = response.content
             
         latency_ms = int((time.time() - start_time) * 1000)
-        return parse_and_validate_semantic_output(response.content, latency_ms)
+        route = parse_and_validate_semantic_output(response.content, latency_ms)
+        if not recent and route.is_continuation:
+            route = route.model_copy(update={"is_continuation": False})
+        if route.domain == "order" and route.intent == "delivery_issue" and is_hinglish_eta(message):
+            route = route.model_copy(update={"intent": "track_order"})
+        return route
 
     except Exception as e:
         latency_ms = int((time.time() - start_time) * 1000)

@@ -6,10 +6,14 @@ Run these commands from `backend` with the project dependencies installed.
 
 ```sh
 python -m tests.evals.support_baseline
-python -m pytest -q tests/evals/test_support_baseline.py tests/test_model_contracts.py
+python -m pytest -q tests/evals/test_support_baseline.py tests/test_model_contracts.py tests/evals/test_support_regressions.py
 ```
 
 The first command lists the 24 synthetic inputs. The tests replay scripted replies to verify the scorer and error handling. A pass here says nothing about the accuracy of a live language model.
+
+The offline matrix adds 40 arrival questions and 40 complaints or action requests in Hinglish, plus checks for repeated messages, timing claims and raw scoring. It uses scripted replies. The billable suite remains capped at 24 examples.
+
+Suite version 2 scores the raw model intent and follow-up flag separately from the application's corrected intent and dispatch. For policy answers, compare `answer` with `displayed` to see when the application withheld a claim or added a citation. Compare results within a suite version. Replaying saved responses tests the application guards but cannot measure how the model responds to new prompts.
 
 ## One live run
 

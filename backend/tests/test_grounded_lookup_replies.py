@@ -309,3 +309,28 @@ async def test_order_selection_accepts_fenced_json(offline_lookup, recent_orders
 
     assert result["response"].startswith("Order #1 for PixelPro 9 is currently delivered.")
     assert result["workflow_state"]["lookup_context"] == {"kind": "order", "record_id": 1}
+
+
+@pytest.mark.parametrize("question", ["Woh kab deliver hoga?", "And when will it arrive?"])
+async def test_simple_eta_reads_order_again_without_inference(offline_lookup, monkeypatch, question):
+    track = Mock(return_value=json.dumps({"id": 42, "customer_id": 7, "status": "shipped"}))
+    monkeypatch.setattr(order_agent, "track_order", track)
+    offline_lookup.classifier.return_value = _classification("order", "track_order")
+    first = await _turn("Where is order #42?")
+    result = await _turn(question, first)
+    assert offline_lookup.classifier.await_count == 1
+    assert track.call_args_list == [call(42, 7), call(42, 7)]
+    assert "exact delivery date is not recorded" in result["response"]
+    assert not result.get("pending_approval")
+    offline_lookup.model.ainvoke.assert_not_awaited()
+
+
+@pytest.mark.parametrize("change", [{"customer_id": 8}, {"session_id": "another-chat"}])
+async def test_eta_does_not_shortcut_other_contexts(offline_lookup, change):
+    previous = {"session_id": "test-lookup-context", "customer_id": 7,
+                "lookup_context": {"kind": "order", "record_id": 42}, **change}
+    await domain_graph.semantic_supervisor_node({
+        "message": "Woh kab deliver hoga?", "customer_id": 7,
+        "session_id": "test-lookup-context", "workflow_state": previous,
+    })
+    offline_lookup.classifier.assert_awaited_once()
