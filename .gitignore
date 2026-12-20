@@ -58,3 +58,4 @@ playwright-report/
 blob-report/
 
 /backend/runtime/
+/backend/support-baseline.json

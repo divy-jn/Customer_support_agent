@@ -178,7 +178,7 @@ npx playwright install chromium
 npm run test:e2e:mock
 ```
 
-The [mock browser suite](frontend/playwright.mock.config.js) covers desktop and mobile flows. The [live Bedrock evaluation](.github/workflows/llm-tests.yml) runs manually and requires model access.
+The [mock browser suite](frontend/playwright.mock.config.js) covers desktop and mobile flows. The [live Bedrock evaluation](.github/workflows/llm-tests.yml) runs manually and requires model access. See the [support evaluation guide](backend/tests/evals/README.md) for the 24-case English and Hinglish baseline, cost limits and report format.
 
 ## Branch workflow
 

@@ -82,56 +82,47 @@ def parse_and_validate_semantic_output(raw_text: str, latency_ms: int) -> Semant
             )
         )
         
-    valid_domains = {"general", "product", "order", "payment", "escalation", "unknown"}
-    valid_sentiments = {"positive", "neutral", "negative"}
-    valid_urgencies = {"low", "medium", "high", "critical"}
-    
-    missing = [f for f in ["domain", "intent", "sentiment", "urgency", "confidence", "is_continuation"] if f not in data]
+    def invalid(reason: str) -> SemanticRouteResult:
+        return SemanticRouteResult(
+            domain="unknown", intent="unknown", sentiment="neutral",
+            urgency="medium", confidence=0.0, is_continuation=False,
+            diagnostics=RouterDiagnostics(
+                failure_type=RouterFailureType.SCHEMA_VALIDATION_ERROR,
+                error_message=reason, latency_ms=latency_ms, raw_response=text,
+            ),
+        )
+
+    if not isinstance(data, dict):
+        return invalid("Expected a JSON object")
+    required = ("domain", "intent", "sentiment", "urgency", "confidence", "is_continuation")
+    missing = [field for field in required if field not in data]
     if missing:
-        return SemanticRouteResult(
-            domain="unknown",
-            intent="unknown",
-            sentiment="neutral",
-            urgency="medium",
-            confidence=0.0,
-            diagnostics=RouterDiagnostics(
-                failure_type=RouterFailureType.SCHEMA_VALIDATION_ERROR,
-                error_message=f"Missing required fields: {missing}",
-                latency_ms=latency_ms,
-                raw_response=text
-            )
-        )
-        
-    invalid_fields = []
-    if data["domain"] not in valid_domains:
-        invalid_fields.append(f"domain={data['domain']}")
-    if data["sentiment"] not in valid_sentiments:
-        invalid_fields.append(f"sentiment={data['sentiment']}")
-    if data["urgency"] not in valid_urgencies:
-        invalid_fields.append(f"urgency={data['urgency']}")
-        
-    if invalid_fields:
-        return SemanticRouteResult(
-            domain="unknown",
-            intent="unknown",
-            sentiment="neutral",
-            urgency="medium",
-            confidence=0.0,
-            diagnostics=RouterDiagnostics(
-                failure_type=RouterFailureType.SCHEMA_VALIDATION_ERROR,
-                error_message=f"Invalid enum values: {invalid_fields}",
-                latency_ms=latency_ms,
-                raw_response=text
-            )
-        )
-        
+        return invalid(f"Missing required fields: {missing}")
+
+    for field, values in (
+        ("domain", SEMANTIC_INTENTS),
+        ("sentiment", ("positive", "neutral", "negative")),
+        ("urgency", ("low", "medium", "high", "critical")),
+    ):
+        if not isinstance(data[field], str) or data[field] not in values:
+            return invalid(f"Invalid enum value: {field}={data[field]}")
+    if not isinstance(data["intent"], str) or not data["intent"].strip():
+        return invalid("Expected a non-empty intent")
+    confidence = data["confidence"]
+    if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+        return invalid("Expected confidence between 0 and 1")
+    if type(data["is_continuation"]) is not bool:
+        return invalid("Expected a boolean is_continuation")
+    if not isinstance(data.get("entities", {}), dict):
+        return invalid("Expected an entities object")
+
     return SemanticRouteResult(
         domain=data["domain"],
         intent=data["intent"],
         sentiment=data["sentiment"],
         urgency=data["urgency"],
         confidence=float(data["confidence"]),
-        is_continuation=bool(data["is_continuation"]),
+        is_continuation=data["is_continuation"],
         entities=data.get("entities", {}),
         diagnostics=RouterDiagnostics(
             failure_type=RouterFailureType.SUCCESS,

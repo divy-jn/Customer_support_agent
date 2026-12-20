@@ -7,6 +7,7 @@ explicitly says it doesn't have the information.
 """
 
 import asyncio
+import logging
 from app.rag.retriever import retrieve_as_context
 from app.llm_factory import get_llm, model_for_telemetry
 from app.middleware.tracking import track_llm_call
@@ -15,6 +16,9 @@ from app.middleware.tracking import track_llm_call
 from app.skills.base import render_skill_prompt
 from app.skills.policy import GLOBAL_SYSTEM_POLICY
 from app.skills.registry import RAGSkill
+
+logger = logging.getLogger(__name__)
+RETRIEVAL_TIMEOUT_SECONDS = 5
 
 RAG_SYSTEM_PROMPT = GLOBAL_SYSTEM_POLICY + "\n\n" + render_skill_prompt(RAGSkill)
 RAG_SYSTEM_PROMPT += "\n\nCONTEXT:\n{context}"
@@ -49,51 +53,59 @@ async def generate_response(
     if conversation_history:
         recent = conversation_history[-6:]
         for msg in recent:
-            role = "Customer" if msg.get("role") == "customer" else "Agent"
+            role = "Customer" if msg.get("role") in ("customer", "user") else "Agent"
             history_text += f"{role}: {msg.get('content', '')}\n"
 
     # Step 2: Retrieve relevant context from Pinecone/Chroma
     # If there's history, append it to the message to give the retriever more context
     search_query = message
     if conversation_history and len(message.split()) < 4:
-        last_agent_msg = next((m["content"] for m in reversed(conversation_history) if m.get("role") == "agent"), "")
+        last_agent_msg = next((
+            turn.get("content", "") for turn in reversed(conversation_history)
+            if turn.get("role") in ("agent", "assistant")
+        ), "")
         if last_agent_msg:
             snippet = last_agent_msg.strip().split("\n")[0][:120]
             search_query = f"{snippet} {message}"
 
-    if context is None:
-        context = await asyncio.to_thread(retrieve_as_context, search_query, top_k=top_k)
-
-    # Step 3: Build the prompt
-    system_prompt = RAG_SYSTEM_PROMPT.format(context=context)
-
-    user_prompt = ""
-    if history_text:
-        user_prompt += f"Conversation so far:\n{history_text}\n\n"
-    user_prompt += f"Customer's latest question: {message}"
-
-    # Step 4: Generate response
-    llm = get_rag_llm()
-
     try:
+        if context is None:
+            context = await asyncio.wait_for(
+                asyncio.to_thread(retrieve_as_context, search_query, top_k=top_k),
+                timeout=RETRIEVAL_TIMEOUT_SECONDS,
+            )
+        if not context or context.strip() in ("", "No relevant information found in the knowledge base."):
+            return {
+                "response": "I couldn't verify that in the knowledge base. Would you like a support agent to check?",
+                "sources": [],
+                "context_used": False,
+            }
+
+        system_prompt = RAG_SYSTEM_PROMPT.format(context=context)
+        user_prompt = f"Conversation so far:\n{history_text}\n\n" if history_text else ""
+        user_prompt += f"Customer's latest question: {message}"
+        llm = get_rag_llm()
         with track_llm_call(model_for_telemetry(llm), "rag_node", user_prompt) as tracker:
             response = await llm.ainvoke([
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ])
+            if not isinstance(response.content, str) or not response.content.strip():
+                raise ValueError("Empty model response")
             tracker["output_text"] = response.content
 
         return {
             "response": response.content,
             "sources": _extract_sources(context),
-            "context_used": bool(context and "No relevant information" not in context),
+            "context_used": True,
         }
     except Exception as e:
+        logger.warning("Knowledge lookup failed (%s).", type(e).__name__)
         return {
             "response": "I apologize, but I'm experiencing a technical issue right now.",
             "sources": [],
             "context_used": False,
-            "error": str(e),
+            "error": type(e).__name__,
         }
 
 
