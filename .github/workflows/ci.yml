@@ -126,6 +126,19 @@ jobs:
         run: npm run test:unit
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install isolated approval server
+        run: python -m pip install -r ../backend/requirements.txt
+      - name: Exercise cancellation and refund approvals against FastAPI
+        env:
+          AGENT_SECRET: ci-agent-secret-for-unit-tests-only-long-enough
+          AWS_EC2_METADATA_DISABLED: "true"
+          LANGSMITH_TRACING: "false"
+        run: npm run test:e2e -- approval_ux.spec.js
       - name: Run browser tests with mocked services
         run: npm run test:e2e:mock
 
