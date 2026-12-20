@@ -537,6 +537,7 @@ def test_additive_ledger_schema_preserves_seed_and_real_d07_d19_cases(monkeypatc
     seed = run_seed()
     assert rebuild_main(["--add-claim-resolution-offers"]) == 0
     assert rebuild_main(["--add-claim-resolution-offers"]) == 0
+    assert rebuild_main(["--add-worker-recovery"]) == 0
     assert run_seed(verify=True) == seed
     with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
         assert _row(cur, "SELECT count(*) FROM public.payment_records WHERE compensation_history_complete") == (0,)
@@ -579,6 +580,7 @@ def test_additive_ledger_schema_preserves_seed_and_real_d07_d19_cases(monkeypatc
 
         assert rebuild_main(["--add-claim-refund-reconciliation"]) == 0
         assert rebuild_main(["--add-claim-refund-reconciliation"]) == 0
+        assert rebuild_main(["--add-worker-recovery"]) == 0
         assert _get(d07).json()["message"] == recorded["message"]
         assert refund_reconciliation.run_batch(dsn) == 1
         assert refund_reconciliation.run_batch(dsn) == 0

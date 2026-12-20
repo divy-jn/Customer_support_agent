@@ -26,7 +26,7 @@ from scripts.rebuild_demo import (
 )
 
 
-def run_seed(as_of=None, verify=False):
+def run_seed(as_of=None, verify=False, *, enable_demo_compensation=False):
     url = get_demo_database_url()
     target = validate_demo_database_url(url)
     with closing(_connect_validated_target(target, raw_url=url)) as conn, conn:
@@ -80,6 +80,12 @@ def run_seed(as_of=None, verify=False):
                     raise ValueError(
                         f"{table} differs from the demo manifest at {as_of.isoformat()}"
                     )
+            if enable_demo_compensation:
+                if verify or populated:
+                    raise ValueError("Demo compensation requires a fresh, empty local seed.")
+                # Only the new synthetic captures are known to have zero prior payouts.
+                cur.execute("""UPDATE public.payment_records SET compensation_history_complete = true
+                               WHERE status = 'captured' AND transaction_reference LIKE 'DEMO-D%'""")
             return data
 
 
@@ -87,8 +93,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--as-of", type=datetime.fromisoformat)
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--enable-demo-compensation", action="store_true",
+                        help="Enable resolution offers on a fresh local synthetic seed.")
     args = parser.parse_args()
-    data = run_seed(args.as_of, args.verify)
+    data = run_seed(args.as_of, args.verify, enable_demo_compensation=args.enable_demo_compensation)
     print("Verified:", ", ".join(f"{table}={len(rows)}" for table, rows in data.items()))
     print(" ".join(f"D{o['id']:02}=#{o['id']}" for o in data["orders"]))
 

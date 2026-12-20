@@ -181,6 +181,10 @@ async def _order_history(state: dict[str, Any], *, descriptive: bool = False) ->
         )
         if selected_id is not None:
             selected = next(record for record in records if record["id"] == selected_id)
+            if latest_id is None:
+                response = _format_tracking(next(order for order in orders if order["id"] == selected_id))
+                if is_order_delivery_date_question(state["message"]) and not selected["delivered_at"]:
+                    response += " The exact delivery date is not recorded."
             workflow = _update_order_state(workflow, selected_id, "get_customer_history", selected)
             context = LookupContext(kind="order", record_id=selected_id)
     else:
@@ -241,7 +245,7 @@ async def handle_order_request(state: dict[str, Any]) -> dict[str, Any]:
     ws_updated = _update_order_state(state.get("workflow_state"), order_id)
 
     if intent in _CANCEL_INTENTS:
-        confirm_msg = f"I'd like to cancel order #{order_id} for you. Shall I go ahead?"
+        confirm_msg = f"To cancel order #{order_id}, choose a reason below and review your choice before confirming."
         cust_id_raw = state.get("customer_id")
         try:
             cust_id = int(cust_id_raw) if cust_id_raw is not None else None

@@ -66,18 +66,10 @@ async def test_ticket_why_followup_synthesizes_new_question_from_verified_ticket
         {"role": "agent", "content": first["response"]},
     ])
 
-    messages = model.call_args.args[0]
-    prompt = json.loads(messages[1]["content"])
-    assert prompt["question"] == "why it is still not resolved"
-    assert [turn["content"] for turn in prompt["recent_history"]] == ["status of ticket 642", first["response"]]
-    assert prompt["reason_not_recorded"]
-    assert prompt["verified_records"] == {
-        "kind": "ticket", "records": [{
-            "id": 642, "subject": "Technical support", "status": "Open", "priority": "Medium",
-            "last_updated": "26 Sep 2026, 04:57 UTC",
-        }],
-    }
-    assert followup["response"].startswith("Ticket #642 is still open at medium priority.")
+    model.assert_not_awaited()
+    assert "**Ticket #642**" in followup["response"]
+    assert "Status: Open. Priority: Medium." in followup["response"]
+    assert "26 Sep 2026, 04:57 UTC" in followup["response"]
     assert "doesn’t show a specific reason" in followup["response"]
     assert "Would you like a human agent to review this?" in followup["response"]
     assert read.call_args_list == [call(642, customer_id=7), call(642, customer_id=7)]
@@ -128,7 +120,8 @@ async def test_active_ticket_followup_requeries_the_list(monkeypatch, offline_lo
     offline_lookup.classifier.return_value = _classification()
     followup = await _turn("which one is still open?", first)
     assert first["workflow_state"]["lookup_context"] == {"kind": "active_tickets", "record_id": None}
-    assert followup["response"] == "Ticket #642 is the one still open."
+    assert "Ticket #642" in followup["response"] and "Status: Open" in followup["response"]
+    offline_lookup.model.ainvoke.assert_not_awaited()
     assert offline_lookup.cases.call_count == 2
     assert all(entry.args == (7,) for entry in offline_lookup.cases.call_args_list)
 
@@ -144,8 +137,7 @@ async def test_order_history_followup_synthesizes_list_instead_of_tracking_stale
     monkeypatch.setattr(order_agent, "track_order", track)
     offline_lookup.classifier.return_value = _classification("order", "view_order_history")
     offline_lookup.model.ainvoke.side_effect = [
-        SimpleNamespace(content="Your orders are #42 and #43."),
-        SimpleNamespace(content='{"reply":"Order #42 is the one that shipped.","order_id":42}'),
+        SimpleNamespace(content='{"reply":"Order #42 is delivered.","order_id":42}'),
     ]
     first = await _turn("show my order history", {
         "workflow_state": {
@@ -158,7 +150,7 @@ async def test_order_history_followup_synthesizes_list_instead_of_tracking_stale
     prompt = json.loads(offline_lookup.model.ainvoke.call_args.args[0][1]["content"])
     assert prompt["question"] == "which one is shipped?"
     assert prompt["verified_records"]["records"][0]["placed_at"] == "15 Sep 2026, 10:55 UTC"
-    assert followup["response"] == "Order #42 is the one that shipped."
+    assert followup["response"].startswith("Order #42 is currently shipped.")
     assert followup["workflow_state"]["lookup_context"] == {"kind": "order", "record_id": 42}
     assert orders.call_args_list == [call(7), call(7)]
     track.assert_not_called()
@@ -205,7 +197,7 @@ async def test_explicit_escalation_rechecks_active_ticket_and_skips_synthesis(
     assert followup["guardian_action"] == "escalate"
     assert followup["guardian_ticket_id"] == 642
     assert followup["explicit_lookup_escalation"]
-    offline_lookup.model.ainvoke.assert_awaited_once()
+    offline_lookup.model.ainvoke.assert_not_awaited()
 
 
 
@@ -236,7 +228,8 @@ async def test_latest_order_details_fetch_owned_orders_without_an_id(offline_loo
 
     result = await _turn("can u gove me order details of latest order")
 
-    assert result["response"] == "Order #451 for PixelPro 9 is active."
+    offline_lookup.model.ainvoke.assert_not_awaited()
+    assert result["response"] == "Order #451 for PixelPro 9 is currently active. Placed: 16 Sep 2026, 10:55 UTC."
     assert result["workflow_state"]["order_state"]["order_id"] == "451"
     assert result["workflow_state"]["lookup_context"] == {"kind": "order", "record_id": 451}
     recent_orders.history.assert_called_once_with(7)
@@ -247,9 +240,7 @@ async def test_latest_order_details_fetch_owned_orders_without_an_id(offline_loo
 async def test_order_followup_chain_resolves_descriptions_and_missing_date(offline_lookup, recent_orders):
     questions = ["which was the latest delivered", "and delivered on which date?", "this pixel pro order"]
     offline_lookup.model.ainvoke.side_effect = [
-        _model_selection("Order #1 was the latest placed order marked delivered.", 1),
-        SimpleNamespace(content="Order #1 is marked delivered. Its exact delivery date is not recorded."),
-        _model_selection("Order #1 is your delivered PixelPro 9 order.", 1),
+        _model_selection("Order #1 has a made-up delivery date.", 1),
     ]
     results = []
     history = []
@@ -264,14 +255,10 @@ async def test_order_followup_chain_resolves_descriptions_and_missing_date(offli
 
     assert all(result["workflow_state"]["lookup_context"] == {"kind": "order", "record_id": 1} for result in results)
     prompts = [json.loads(item.args[0][1]["content"]) for item in offline_lookup.model.ainvoke.await_args_list]
-    assert [prompt["question"] for prompt in prompts] == questions
-    assert prompts[0]["verified_records"]["latest_matching_order_id"] == 1
-    assert prompts[1]["verified_records"]["records"] == [{
-        "id": 1, "product": "PixelPro 9", "status": "delivered", "tracking_number": None,
-        "placed_at": "15 Sep 2026, 10:55 UTC", "delivered_at": None,
-    }]
-    assert prompts[2]["verified_records"]["active_order_id"] == 1
-    assert prompts[2]["recent_history"][-2]["content"] == questions[1]
+    assert [prompt["question"] for prompt in prompts] == [questions[2]]
+    assert prompts[0]["verified_records"]["active_order_id"] == 1
+    assert prompts[0]["recent_history"][-2]["content"] == questions[1]
+    assert "currently delivered" in results[0]["response"]
     assert "exact delivery date is not recorded" in results[1]["response"]
     assert "Order #1" in results[2]["response"]
     assert recent_orders.history.call_args_list == [call(7), call(7)]
@@ -291,8 +278,7 @@ async def test_ambiguous_or_unverified_order_selection_does_not_set_an_active_id
     assert result["workflow_state"]["lookup_context"] == {"kind": "order_history", "record_id": None}
     assert result["workflow_state"]["order_state"]["order_id"] is None
     assert "999" not in result["response"]
-    if selected_id is None:
-        assert result["response"] == reply
+    assert "Which order did you mean?" in result["response"]
     recent_orders.history.assert_called_once_with(7)
     recent_orders.exact.assert_not_called()
 
@@ -321,5 +307,30 @@ async def test_order_selection_accepts_fenced_json(offline_lookup, recent_orders
 
     result = await _turn("this delivered pixel pro order")
 
-    assert result["response"] == "Order #1 is your delivered PixelPro 9 order."
+    assert result["response"].startswith("Order #1 for PixelPro 9 is currently delivered.")
     assert result["workflow_state"]["lookup_context"] == {"kind": "order", "record_id": 1}
+
+
+@pytest.mark.parametrize("question", ["Woh kab deliver hoga?", "And when will it arrive?"])
+async def test_simple_eta_reads_order_again_without_inference(offline_lookup, monkeypatch, question):
+    track = Mock(return_value=json.dumps({"id": 42, "customer_id": 7, "status": "shipped"}))
+    monkeypatch.setattr(order_agent, "track_order", track)
+    offline_lookup.classifier.return_value = _classification("order", "track_order")
+    first = await _turn("Where is order #42?")
+    result = await _turn(question, first)
+    assert offline_lookup.classifier.await_count == 1
+    assert track.call_args_list == [call(42, 7), call(42, 7)]
+    assert "exact delivery date is not recorded" in result["response"]
+    assert not result.get("pending_approval")
+    offline_lookup.model.ainvoke.assert_not_awaited()
+
+
+@pytest.mark.parametrize("change", [{"customer_id": 8}, {"session_id": "another-chat"}])
+async def test_eta_does_not_shortcut_other_contexts(offline_lookup, change):
+    previous = {"session_id": "test-lookup-context", "customer_id": 7,
+                "lookup_context": {"kind": "order", "record_id": 42}, **change}
+    await domain_graph.semantic_supervisor_node({
+        "message": "Woh kab deliver hoga?", "customer_id": 7,
+        "session_id": "test-lookup-context", "workflow_state": previous,
+    })
+    offline_lookup.classifier.assert_awaited_once()

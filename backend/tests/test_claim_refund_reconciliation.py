@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from postgrest import SyncPostgrestClient
 
-from app import claim_refund_reconciliation as queue, tools
+from app import claim_refund_reconciliation as queue, tools, worker_monitor
 from app.main import app
 from tests.test_claim_photos import _auth, _row, claims
 from tests.test_claim_photo_verification import _rows
@@ -129,6 +129,19 @@ async def test_link_write_failure_rolls_back_ticket_and_worker_restart_recovers(
                         break
                     await asyncio.sleep(0.03)
                 assert delayed
+            assert worker_monitor.snapshot()["queues"]["refund"] == {
+                "pending": 1, "deferred": 1, "max_attempts": 1, "overdue_seconds": 0,
+            }
+            assert queue.run_batch(dsn) == 0
+            with conn:
+                cur.execute("""UPDATE public.claim_resolution_acceptances
+                               SET refund_reconciliation_next_attempt_at = now() WHERE claim_id = %s""", (claim[1],))
+            assert queue.run_batch(dsn) == 0
+            with conn:
+                assert _row(cur, """SELECT refund_reconciliation_attempts,
+                                           refund_reconciliation_next_attempt_at > now() + interval '50 seconds'
+                                    FROM public.claim_resolution_acceptances WHERE claim_id = %s""",
+                            (claim[1],)) == (2, True)
             assert _tasks(dsn, claim) == []
             assert _get(claim).json() == accepted
             assert _financial_state(dsn, basket[0]) == before

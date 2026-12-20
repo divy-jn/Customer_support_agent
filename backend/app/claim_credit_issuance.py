@@ -2,7 +2,7 @@
 
 import logging
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Literal, NamedTuple
 from uuid import UUID
@@ -52,7 +52,8 @@ def _issued(cur, claim_id: str, customer_id: int) -> CreditIssued | None:
     row = cur.fetchone()
     return CreditIssued(
         claim_id=row[0], acceptance_id=row[1], credit_reference=row[2],
-        currency=row[3], amount_inr=row[4], issued_at=row[5], expires_at=row[6],
+        currency=row[3], amount_inr=row[4],
+        issued_at=row[5].astimezone(timezone.utc), expires_at=row[6].astimezone(timezone.utc),
     ) if row else None
 
 
@@ -98,7 +99,8 @@ def _issue(cur, claim_id: str, *, issued_at: datetime | None = None) -> bool:
                   accepted.issued_credit_reference, claim.customer_id
            FROM public.claim_resolution_acceptances accepted
            JOIN public.order_triage_claims claim ON claim.id = accepted.claim_id
-           WHERE accepted.claim_id = %s FOR NO KEY UPDATE OF accepted""",
+           WHERE accepted.claim_id = %s AND accepted.credit_next_attempt_at <= statement_timestamp()
+           FOR NO KEY UPDATE OF accepted SKIP LOCKED""",
         (claim_id,),
     )
     row = cur.fetchone()
@@ -146,10 +148,11 @@ def _issue(cur, claim_id: str, *, issued_at: datetime | None = None) -> bool:
     return True
 
 
-def run_batch(dsn: str, *, batch_size: int = 16, retry_delay: int = 2) -> BatchResult:
+def run_batch(dsn: str, *, batch_size: int = 16, retry_delay: float = 2) -> BatchResult:
     """Process committed credit choices. Every claim uses its own transaction."""
     completed = failed = 0
     with closing(psycopg2.connect(dsn, connect_timeout=5)) as conn, conn.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout = '10s'")
         cur.execute(
             """SELECT claim_id FROM public.claim_resolution_acceptances
                WHERE issued_credit_reference IS NULL
@@ -169,13 +172,15 @@ def run_batch(dsn: str, *, batch_size: int = 16, retry_delay: int = 2) -> BatchR
             except (psycopg2.Error, ValueError) as exc:
                 failed += 1
                 with conn:
+                    cur.execute("SET LOCAL statement_timeout = '10s'")
                     cur.execute(
                         """UPDATE public.claim_resolution_acceptances
                            SET credit_issue_attempts = credit_issue_attempts + 1,
                                credit_next_attempt_at = clock_timestamp() +
-                                   make_interval(secs => LEAST(3600, %s::integer *
-                                       power(2, LEAST(credit_issue_attempts, 10))::integer))
-                           WHERE claim_id = %s AND issued_credit_reference IS NULL""",
+                                   make_interval(secs => LEAST(3600, %s::double precision *
+                                       power(2, LEAST(credit_issue_attempts, 16))))
+                           WHERE claim_id = %s AND issued_credit_reference IS NULL
+                             AND credit_next_attempt_at <= statement_timestamp()""",
                         (retry_delay, claim_id),
                     )
                 logger.warning("Store credit issuance deferred for claim %s (%s)", claim_id, type(exc).__name__)

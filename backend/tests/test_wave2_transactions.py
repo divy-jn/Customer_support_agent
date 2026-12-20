@@ -54,7 +54,8 @@ def test_order_replay_reaches_rpc_after_status_changes(monkeypatch, tool_name, s
     db.rpc.return_value.execute.return_value.data = terminal
     monkeypatch.setattr(tools, "supabase", db)
     request_id = str(uuid4())
-    assert json.loads(getattr(tools, tool_name)(5, 7, request_id)) == terminal
+    args = {"reason": "mistake"} if tool_name == "cancel_order" else {}
+    assert json.loads(getattr(tools, tool_name)(5, 7, request_id, **args)) == terminal
     assert db.rpc.call_args.args[1]["p_client_request_id"] == request_id
     assert db.rpc.call_args.args[1]["p_operation_type"] == tool_name
 
@@ -88,11 +89,15 @@ async def test_payment_lookup_failure_goes_to_specialist_without_order_fallback(
         query.execute.return_value.data = rows
     monkeypatch.setattr(tools, "supabase", db)
     assert json.loads(tools.get_payment_record(5, 7)) == {"error": error}
-    db.table.assert_called_once_with("payment_records")
+    attempts = 3 if rows is None else 1
+    assert db.table.call_count == attempts
+    assert all(c.args == ("payment_records",) for c in db.table.call_args_list)
 
     result = await payment_agent.handle_payment_request({
         "message": "Charged twice for order #5", "intent": "billing_issue", "customer_id": 7,
     })
+    assert db.table.call_count == 2 * attempts
+    assert all(c.args == ("payment_records",) for c in db.table.call_args_list)
     assert result["requires_human"]
     assert "specialist" in result["response"]
     assert "captured" not in result["response"]

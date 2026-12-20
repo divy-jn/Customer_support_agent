@@ -162,7 +162,7 @@ class TestRealDatabaseIdempotency:
         conn.close()
         
         req_id = str(uuid.uuid4())
-        payload = {"status": "cancelled"}
+        payload = {"status": "cancelled", "reason": "mistake"}
         
         results = execute_concurrently(exec_rpc, "cancel_order", "999", payload, client_request_id=req_id)
         

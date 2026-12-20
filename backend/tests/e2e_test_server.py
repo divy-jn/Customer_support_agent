@@ -37,6 +37,11 @@ from app.config import settings
 from scripts.rebuild_demo import _connect_validated_target, validate_demo_database_url
 
 # Force test configuration
+import tempfile
+from types import SimpleNamespace
+from app import approval_recovery
+_recovery_tmp = tempfile.TemporaryDirectory()
+approval_recovery.settings = SimpleNamespace(transcript_spool_path=Path(_recovery_tmp.name) / "test.json")
 settings.debug_mode = True
 settings.jwt_secret = "dev-secret-key-that-is-long-enough-for-testing-purposes"
 settings.approval_signing_secret = "test-approval-signing-secret-key-for-hmac-32chars"
@@ -104,6 +109,7 @@ def mock_process_refund(order_id: int, customer_id: Optional[int] = None, client
 def mock_cancel_order(order_id: int, customer_id: Optional[int] = None, client_request_id: Optional[str] = None, reason: Optional[str] = None, **kwargs):
     logger.info(f"[TEST MOCK] cancel_order called for order {order_id}, customer {customer_id}")
     state_tracker["cancellation_calls"].append({
+        "explanation": kwargs.get("explanation"),
         "order_id": order_id,
         "customer_id": customer_id,
         "reason": reason,
@@ -575,7 +581,7 @@ def prepare_staff_evidence(
         if routing_outcome:
             with closing(_connect_validated_target(target)) as conn, conn, conn.cursor() as cur:
                 if not claim_photo_routing._route_claim(
-                    cur, claim_id, detector.identity, report_input_parameters(detector.identity),
+                    cur, claim_id, detector.identity, report_input_parameters(detector.identity), receipt_id=str(receipt_id),
                 ):
                     raise HTTPException(503, "The disposable D07 receipt did not finish routing.")
             return evidence_handoff_state(receipt_id)

@@ -125,12 +125,20 @@ def test_customer_a_cannot_access_customer_b_history(auth_headers_a):
     response = client.get("/api/v1/customers/2/history", headers=auth_headers_a)
     assert response.status_code == 403
 
-def test_customer_a_cannot_track_customer_b_order(auth_headers_a):
+def test_customer_a_cannot_track_customer_b_order(auth_headers_a, monkeypatch):
+    from unittest.mock import MagicMock
+    db = MagicMock()
+    monkeypatch.setattr("app.tools.supabase", db)
+    db.table.return_value.select.return_value.eq.return_value.execute.return_value.data = [{"customer_id": 2}]
     # Customer B has order 2024 (Assuming from seed_database.py)
     response = client.get("/api/v1/orders/2024/track", headers=auth_headers_a)
     assert response.status_code in (403, 404)
 
-def test_customer_a_cannot_access_customer_b_ticket(auth_headers_a):
+def test_customer_a_cannot_access_customer_b_ticket(auth_headers_a, monkeypatch):
+    from unittest.mock import MagicMock
+    db = MagicMock()
+    monkeypatch.setattr("app.tools.supabase", db)
+    db.table.return_value.select.return_value.eq.return_value.execute.return_value.data = [{"customer_id": 2}]
     # Customer B has ticket 5002
     response = client.get("/api/v1/tickets/5002", headers=auth_headers_a)
     assert response.status_code in (403, 404)

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import ClaimResolution from "./ClaimResolution";
 import { API_BASE } from "../lib/api";
 import { getPortalToken, subscribeToAuth } from "../lib/supabase-auth";
 
@@ -271,6 +272,9 @@ export default function ClaimPhotoUpload({ claimId, token, eligible, draft, orde
       <p role="status" className="empty:hidden text-sm font-medium text-[var(--text-secondary)]">
         {receipt ? progressLabel : uploading ? "Uploading…" : ""}
       </p>
+      {receipt && progressLabel === progressLabels.review_complete && (
+        <ClaimResolution key={receipt.receipt_id} claimId={claimId} token={token} />
+      )}
     </div>
   );
 }

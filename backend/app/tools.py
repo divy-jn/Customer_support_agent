@@ -7,6 +7,8 @@ All tools are plain Python functions. They are used:
 """
 
 import json
+import httpx
+from app.cancellation import Cancellation
 import logging
 import os
 import sys
@@ -37,7 +39,7 @@ supabase: Client = create_client(settings.supabase_url, settings.supabase_key)
 _supabase_retry = retry(
     stop=stop_after_attempt(3),
     wait=wait_exponential(multiplier=0.5, min=0.5, max=5),
-    retry=retry_if_exception_type((ConnectionError, TimeoutError, OSError)),
+    retry=retry_if_exception_type((ConnectionError, TimeoutError, OSError, httpx.TransportError)),
     reraise=True,
 )
 
@@ -45,6 +47,25 @@ _supabase_retry = retry(
 # ──────────────────────────────────────────────
 #  Input Validators
 # ──────────────────────────────────────────────
+def _read_with_retry(fn=None, *, unavailable=None):
+    if fn is None:
+        return lambda target: _read_with_retry(target, unavailable=unavailable)
+    from functools import wraps
+
+    read = _supabase_retry(fn)
+
+    @wraps(fn)
+    def call(*args, **kwargs):
+        try:
+            return read(*args, **kwargs)
+        except (OSError, httpx.TransportError):
+            logger.warning("%s unavailable after retries", fn.__name__)
+            if unavailable:
+                return json.dumps({"error": unavailable})
+            return json.dumps({"error": "Lookup temporarily unavailable", "error_code": "lookup_failed"})
+    return call
+
+
 def _validate_positive_int(value: int, name: str) -> int:
     """Ensure a parameter is a positive integer."""
     if not isinstance(value, int) or value <= 0:
@@ -191,7 +212,7 @@ def get_chat_history(customer_id: int) -> str:
 # ──────────────────────────────────────────────
 
 @track_tool_call("get_ticket")
-@_supabase_retry
+@_read_with_retry
 def get_ticket(ticket_id: int, customer_id: int | None = None) -> str:
     """Get details of a specific ticket, including updates."""
     try:
@@ -211,6 +232,8 @@ def get_ticket(ticket_id: int, customer_id: int | None = None) -> str:
             return json.dumps({"error": f"Ticket #{ticket_id} not found", "error_code": "not_found"})
 
         return json.dumps(ticket, indent=2)
+    except (OSError, httpx.TransportError):
+        raise
     except Exception:
         return json.dumps({"error": "Ticket lookup failed", "error_code": "lookup_failed"})
 
@@ -511,7 +534,7 @@ def send_ticket_email_to_customer(
 # ──────────────────────────────────────────────
 
 @track_tool_call("get_payment_record")
-@_supabase_retry
+@_read_with_retry(unavailable="Payment verification is temporarily unavailable")
 def get_payment_record(order_id: int, customer_id: int | None = None) -> str:
     """Return a minimal customer-scoped payment ledger record for an order."""
     try:
@@ -524,6 +547,8 @@ def get_payment_record(order_id: int, customer_id: int | None = None) -> str:
                 .limit(1)
                 .execute()
             )
+        except (OSError, httpx.TransportError):
+            raise
         except Exception:
             logger.exception("Payment ledger lookup failed")
             return json.dumps({"error": "Payment verification is temporarily unavailable"})
@@ -533,8 +558,10 @@ def get_payment_record(order_id: int, customer_id: int | None = None) -> str:
         ):
             return json.dumps({"error": "No verified payment record is available"})
         return json.dumps(response.data[0], indent=2)
-    except Exception as e:
-        return json.dumps({"error": str(e)})
+    except (OSError, httpx.TransportError):
+        raise
+    except Exception:
+        return json.dumps({"error": "Payment verification is temporarily unavailable"})
 
 
 # ──────────────────────────────────────────────
@@ -542,7 +569,7 @@ def get_payment_record(order_id: int, customer_id: int | None = None) -> str:
 # ──────────────────────────────────────────────
 
 @track_tool_call("track_order")
-@_supabase_retry
+@_read_with_retry
 def track_order(order_id: int, customer_id: int | None = None) -> str:
     """Track the current status and delivery information of an order."""
     try:
@@ -556,14 +583,18 @@ def track_order(order_id: int, customer_id: int | None = None) -> str:
             return json.dumps({"error": f"Order #{order_id} not found or does not belong to you"})
             
         return json.dumps(response.data[0], indent=2)
-    except Exception as e:
-        return json.dumps({"error": str(e)})
+    except (OSError, httpx.TransportError):
+        raise
+    except Exception:
+        return json.dumps({"error": "Order lookup failed", "error_code": "lookup_failed"})
 
 
 @track_tool_call("cancel_order")
 @_supabase_retry
-def cancel_order(order_id: int, customer_id: int | None = None, client_request_id: str | None = None) -> str:
+def cancel_order(order_id: int, customer_id: int | None = None, client_request_id: str | None = None,
+                 *, reason: str | None = None, explanation: str | None = None) -> str:
     """Cancel an active, unshipped order through the idempotent database operation."""
+    submitted = False
     try:
         if not client_request_id:
             return json.dumps({"error": "client_request_id is required for mutating operations"})
@@ -580,7 +611,11 @@ def cancel_order(order_id: int, customer_id: int | None = None, client_request_i
         # passes the authenticated identity, which the database checks under lock.
         actual_customer_id = customer_id if customer_id is not None else owner
 
-        payload = {"status": "cancelled"}
+        try:
+            details = Cancellation(reason=reason, explanation=explanation)
+        except ValueError:
+            return json.dumps({"error": "Choose a cancellation reason and explain Other."})
+        payload = {"status": "cancelled", **details.model_dump(exclude_none=True)}
             
         import hashlib
         payload_hash = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
@@ -594,17 +629,20 @@ def cancel_order(order_id: int, customer_id: int | None = None, client_request_i
             "p_payload": payload
         }
         
+        submitted = True
         rpc_resp = supabase.rpc("execute_idempotent_operation", rpc_params).execute()
         
-        if not rpc_resp.data:
-            return json.dumps({"error": f"Failed to cancel order #{order_id}: RPC returned no data"})
+        if not isinstance(rpc_resp.data, dict) or not rpc_resp.data:
+            return json.dumps({"uncertain": True})
             
         result = rpc_resp.data
         if "error" not in result:
             result["message"] = f"Order #{order_id} has been cancelled"
         return json.dumps(result)
-    except Exception as e:
-        return json.dumps({"error": str(e)})
+    except Exception:
+        if submitted:
+            return json.dumps({"uncertain": True})
+        return json.dumps({"error": "Order verification is temporarily unavailable."})
 
 
 @track_tool_call("process_refund")
@@ -951,7 +989,7 @@ def get_all_customers(limit: int = 50, offset: int = 0) -> str:
 
 
 @track_tool_call("get_all_tickets")
-@_supabase_retry
+@_read_with_retry
 def get_all_tickets(limit: int = 50, offset: int = 0, status: str = None) -> str:
     """Get all tickets with optional status filter."""
     try:
@@ -964,6 +1002,8 @@ def get_all_tickets(limit: int = 50, offset: int = 0, status: str = None) -> str
             query = query.eq("status", status)
         response = query.range(offset, offset + limit - 1).execute()
         return json.dumps(response.data, indent=2)
+    except (OSError, httpx.TransportError):
+        raise
     except Exception as e:
         return json.dumps({"error": str(e)})
 

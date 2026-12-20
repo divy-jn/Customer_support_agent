@@ -3,7 +3,7 @@ REST API Routes — provides HTTP endpoints for the frontend
 to interact with tickets, customers, and dashboard data.
 """
 
-from fastapi import APIRouter, HTTPException, Depends, Header
+from fastapi import APIRouter, HTTPException, Depends, Header, Response
 import json
 import os
 import uuid
@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 import asyncio
 
+from app import worker_monitor
 from app.dependencies import (
     verify_admin_key, verify_agent_token, verify_customer_token, verify_any_token,
     verify_operator_access, verify_staff_directory,
@@ -20,9 +21,11 @@ from app.claim_photo_report import router as claim_photo_report_router
 from app.claim_photo_status import router as claim_photo_status_router
 from app.claim_photos import router as claim_photos_router
 from app.claim_resolution_offer import router as claim_resolution_offer_router
+from app.claim_ledger import router as claim_ledger_router
 from app.claim_credit_issuance import router as claim_credit_issuance_router
 from app.claim_refund_reconciliation import add_staff_details
 from app.config import settings
+from app.cancellation import Cancellation
 from app.demo_login import router as test_account_router
 from app.supabase_auth import exchange_supabase_token
 
@@ -60,6 +63,7 @@ router.include_router(claim_photo_report_router)
 router.include_router(claim_photo_status_router)
 router.include_router(claim_resolution_offer_router)
 router.include_router(claim_credit_issuance_router)
+router.include_router(claim_ledger_router)
 auth_router = APIRouter()
 auth_router.include_router(test_account_router)
 auth_router.add_api_route("/auth/supabase/exchange", exchange_supabase_token, methods=["POST"])
@@ -163,8 +167,9 @@ def list_tickets(limit: int = 50, offset: int = 0, status: TicketStatus = None, 
         raise HTTPException(status_code=400, detail="Invalid pagination parameters")
     result = get_all_tickets(limit=limit, offset=offset, status=status.value if status else None)
     data = json.loads(result)
-    if isinstance(data, list):
-        add_staff_details(data)
+    if not isinstance(data, list):
+        raise HTTPException(503, "Ticket directory is temporarily unavailable")
+    add_staff_details(data)
     return data
 
 
@@ -174,6 +179,8 @@ def get_ticket_detail(ticket_id: int, auth_user: dict = Depends(verify_any_token
     result = get_ticket(ticket_id)
     data = json.loads(result)
     if "error" in data:
+        if data.get("error_code") != "not_found" and data["error"] != f"Ticket #{ticket_id} not found":
+            raise HTTPException(503, "Ticket lookup is temporarily unavailable")
         raise HTTPException(status_code=404, detail=data["error"])
         
     # Enforce ownership: only the ticket owner or an agent can view it
@@ -243,6 +250,8 @@ def track_order_status(order_id: int, authenticated_customer_id: int = Depends(v
     data = json.loads(result)
     if "error" in data:
         err = data["error"]
+        if data.get("error_code") == "lookup_failed":
+            raise HTTPException(503, "Order lookup is temporarily unavailable")
         if "belong to you" in err:
             raise HTTPException(status_code=403, detail="Not authorized to track this order")
         raise HTTPException(status_code=404, detail=err)
@@ -252,13 +261,16 @@ def track_order_status(order_id: int, authenticated_customer_id: int = Depends(v
 
 @router.post("/orders/{order_id}/cancel")
 def cancel_order_endpoint(
+    cancellation: Cancellation,
     order_id: int, 
     _: bool = Depends(verify_agent_token),
     client_request_id: uuid.UUID = Header(..., alias="X-Client-Request-Id")
 ):
     """Cancel an active order."""
-    result = cancel_order(order_id, client_request_id=str(client_request_id))
+    result = cancel_order(order_id, client_request_id=str(client_request_id), **cancellation.model_dump())
     data = json.loads(result)
+    if data.get("uncertain"):
+        raise HTTPException(503, "Outcome unknown. Retry with the same request ID and reason.")
     if "error" in data:
         raise HTTPException(status_code=400, detail=data["error"])
     return data
@@ -427,6 +439,12 @@ def admin_get_logs(level: str = None, search: str = None, limit: int = 100, _: b
         raise HTTPException(status_code=400, detail="Limit must be a positive integer")
     logs = get_recent_logs(lines=limit, level_filter=level, search=search)
     return {"logs": logs, "total": len(logs)}
+
+
+@router.get("/admin/workers")
+def admin_workers(response: Response, _: bool = Depends(verify_admin_key)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return worker_monitor.snapshot()
 
 
 @router.get("/admin/metrics")

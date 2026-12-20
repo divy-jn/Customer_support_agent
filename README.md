@@ -5,7 +5,7 @@
 
 IntelliSupport is a retail support application. Customers can ask about a product, track an order, attach evidence to a claim and return to the same conversation. Support agents can pick up the conversation, inspect the order and follow up through a ticket. Administrators manage knowledge, settings and activity logs.
 
-[Try the customer chat](https://csa.divyjain.me/) · [Agent dashboard](https://csa.divyjain.me/agent) · [Admin console](https://csa.divyjain.me/admin) · [Service health](https://csa.divyjain.me/health)
+[Hosted demo](https://csa.divyjain.me/) · [Try the customer chat](https://csa.divyjain.me/chat) · [Agent dashboard](https://csa.divyjain.me/agent) · [Admin console](https://csa.divyjain.me/admin) · [Service health](https://csa.divyjain.me/health)
 
 > [!WARNING]
 > The hosted demo offers public test sign-in. The agent and admin demo buttons use the **same administrator account**. Use synthetic data only. Never enter real payment details, private documents or customer information. Disable demo sign-in before connecting real customer data.
@@ -16,7 +16,7 @@ IntelliSupport is a retail support application. Customers can ask about a produc
 
 | Portal | Try this |
 | --- | --- |
-| [Customer](https://csa.divyjain.me/) | Sign in with the test customer. Ask “Where is my latest order?” Then ask a follow-up about an item, check a policy or reopen a saved chat. |
+| [Customer](https://csa.divyjain.me/chat) | Sign in with the test customer. Ask “Where is my latest order?” Then ask a follow-up about an item, check a policy or reopen a saved chat. |
 | [Agent](https://csa.divyjain.me/agent) | Select **Open agent dashboard as test administrator**. Review [active sessions](https://csa.divyjain.me/agent/sessions), [customers](https://csa.divyjain.me/agent/customers), [products](https://csa.divyjain.me/agent/products) and [support tickets](https://csa.divyjain.me/agent/tickets). |
 | [Admin](https://csa.divyjain.me/admin) | Inspect [knowledge](https://csa.divyjain.me/admin/knowledge), [settings](https://csa.divyjain.me/admin/settings) and [activity logs](https://csa.divyjain.me/admin/logs). Ordinary agent accounts cannot open admin pages. |
 
@@ -50,7 +50,7 @@ flowchart TD
 | Responsibility | Implementation |
 | --- | --- |
 | Identity | [Supabase token exchange](backend/app/supabase_auth.py) maps a verified user to a customer or an active staff account. [API dependencies](backend/app/dependencies.py) enforce the application role. |
-| Conversation | [Customer UI](frontend/app/page.js) and [WebSocket handlers](backend/app/websocket/) carry messages and restore context. [Persistence](backend/app/persistence/) manages sessions and transcripts. |
+| Conversation | [Customer UI](frontend/app/support/page.js) and [WebSocket handlers](backend/app/websocket/) carry messages and restore context. [Persistence](backend/app/persistence/) manages sessions and transcripts. |
 | AI routing | The [domain graph](backend/app/agents/domain_graph.py) selects a specialist. [Routing policy](backend/app/agents/routing_policy.py), [Guardian](backend/app/agents/guardian.py) and [approval service](backend/app/agents/approval_service.py) constrain actions. |
 | Tools and handoff | [Tools](backend/app/tools.py), [MCP servers](backend/app/mcp/) and [escalation services](backend/app/escalation/) connect chat to catalog, orders and staff workflows. |
 | Notifications | [Outbox](backend/app/outbox/) records pending work for asynchronous dispatch and retry. [Email templates](backend/app/email_service.py) and the [Gmail service](backend/app/mcp/gmail_server.py) handle delivery. |
@@ -60,18 +60,27 @@ flowchart TD
 
 A customer can attach a photo to a claim in [chat](frontend/app/components/ClaimPhotoUpload.js). The [photo worker](backend/app/claim_photo_worker.py) processes receipts. [Review routing](backend/app/claim_photo_routing.py) can direct a case to a specialist. A completed review alone does not guarantee compensation.
 
-The following is the **backend API contract**. The current chat UI supports evidence upload and review status. It does not yet include an end-to-end offer selection and confirmation screen.
+After photo verification, [Order help](frontend/app/components/ClaimResolution.js) shows available resolutions, affected items, quantities, the eligible amount in INR and the terms for each choice. Review one option and confirm it separately. Open **Support history → Refunds and credits** to revisit a recorded choice after leaving chat. A transaction timeline shows each stage of the same amount. The demo never transfers real money.
 
 | Customer-scoped operation | What it establishes |
 | --- | --- |
 | `GET /api/v1/claims/{claim_id}/resolution-offer` | Returns the next review step, an existing acceptance or eligible options with affected items, quantities, INR amount and terms. |
 | `POST /api/v1/claims/{claim_id}/resolution-offer/confirm` | Records an explicit choice and reserves the affected lines. Send the option’s `confirmation_reference` in JSON and a UUID in the `Idempotency-Key` header. |
+| `GET /api/v1/me/resolutions?offset=0` | Lists the signed-in customer's accepted claims in pages of ten. |
+| `GET /api/v1/claims/{claim_id}/resolution-history` | Shows when the choice was recorded, a refund was queued or simulated, or a credit was issued and when it expires. |
 | `GET /api/v1/claims/{claim_id}/resolution-credit` | Checks the credit status. Show the issued reference and expiry only after issuance. |
 
 Retry a lost confirmation response with the same key and reference. If the server returns changed terms, review the new offer and ask for fresh confirmation. See the [offer implementation](backend/app/claim_resolution_offer.py) and [contract tests](backend/tests/test_claim_resolution_offer.py).
 
 - **Store credit** — [credit issuance](backend/app/claim_credit_issuance.py) runs separately from acceptance. A recorded choice can still be waiting for issuance.
 - **Original payment method** — the [reconciliation poller](backend/app/claim_refund_reconciliation.py) links the acceptance to a billing ticket titled **Original-method refund reconciliation**. Staff review the payment, amount and affected lines. Queueing does not initiate or settle a provider refund.
+
+### Try a simulated refund
+
+1. Use an empty local demo database with the latest schema. In `backend/`, run `python -m scripts.seed_database --enable-demo-compensation` instead of the regular seed command. Only new synthetic captured payments are marked as having complete compensation history. Existing records stay unchanged.
+2. Set `DEMO_REFUND_SIMULATION=true` on the local API. Start the API and photo worker. For existing local schemas, apply `python -m scripts.rebuild_demo --add-claim-resolution-offers`, `python -m scripts.rebuild_demo --add-claim-refund-reconciliation` and `python -m scripts.rebuild_demo --add-worker-recovery` before starting the API and worker. Existing payments still need verified compensation history.
+3. As a customer, confirm an eligible original-payment offer. As a specialist, open the billing ticket in **Agent → Support tickets**. Review the accepted amount and items, then select **Review demo refund** and **Confirm simulated refund**. The server validates the accepted payment and allocations under a lock. Retries return the same receipt.
+4. Refresh the customer's history. Closing a ticket alone leaves the refund unsettled. Store credit is issued independently by the worker. No payment provider is involved.
 
 ## Local setup
 
@@ -140,7 +149,15 @@ cd frontend
 npm run dev
 ```
 
-Open [chat](http://localhost:3003), [agent](http://localhost:3003/agent) or [admin](http://localhost:3003/admin). Check [API health](http://localhost:8002/health) and the [interactive API reference](http://localhost:8002/docs).
+Open the [project overview](http://localhost:3003), [chat](http://localhost:3003/support), [agent](http://localhost:3003/agent) or [admin](http://localhost:3003/admin). Older `/chat` links redirect to `/support`. Check [API health](http://localhost:8002/health) and the [interactive API reference](http://localhost:8002/docs).
+
+### Check claim processing
+
+Open **Admin → System Health → Claim workers**. The page refreshes every 15 seconds while visible. A delayed poll means the last recorded batch is at least three minutes old. A large batch may still be running. A missing signal means the task has never reported to this database.
+
+- For stalled photo reviews or credits, check the standalone claim worker. For pending refund tickets, check the API process. Pending refunds here count accepted choices awaiting ticket creation. They do not measure payment settlement.
+- An interrupted photo check can be reclaimed after its lease expires. Check again after the next poll. Avoid resubmitting the photo or repeating a credit to clear a backlog.
+- Failed handoffs, credit issues and refund ticket writes retry automatically with increasing delays up to one hour. Check logs and fix recurring errors before restarting a process. Restarting preserves scheduled retries.
 
 ### Optional data and workers
 
@@ -178,7 +195,7 @@ npx playwright install chromium
 npm run test:e2e:mock
 ```
 
-The [mock browser suite](frontend/playwright.mock.config.js) covers desktop and mobile flows. The [live Bedrock evaluation](.github/workflows/llm-tests.yml) runs manually and requires model access.
+The [mock browser suite](frontend/playwright.mock.config.js) covers desktop and mobile flows. The [live Bedrock evaluation](.github/workflows/llm-tests.yml) runs manually and requires model access. See the [support evaluation guide](backend/tests/evals/README.md) for the 24-case English and Hinglish baseline, cost limits and report format.
 
 ## Branch workflow
 
@@ -191,6 +208,12 @@ The [mock browser suite](frontend/playwright.mock.config.js) covers desktop and 
 | `dev/infra` | AWS, Docker, Caddy, deployment and CI configuration |
 
 Sync the relevant development branch with `main`, commit the change and open a pull request into `main`. Review the complete diff, run checks and use a merge commit to preserve branch history. Keep the development branch for future work.
+
+### Chat and approval checks
+
+The [customer handler](backend/app/websocket/chat_handler.py) validates session ownership and routes incoming messages. The [staff channel](backend/app/websocket/agent_channel.py) handles takeover, replies and release. A failed transition leaves the previous chat mode intact. [Approval events](backend/app/websocket/approval_events.py) keep the saved receipt, browser response and workflow metrics consistent.
+
+The browser checks use isolated FastAPI adapters for approvals. A separate job starts two local PostgREST gateways, upgrades a seeded demo database and checks ticket access, photo recovery and handoff. Both jobs use synthetic orders. No live model or payment provider is needed.
 
 ## Deployment and health
 
@@ -205,6 +228,8 @@ flowchart LR
 ```
 
 GitHub Actions runs the checks. The hosted EC2 deployment timer watches `main` and deploys a passing revision. A new host needs its own deployment setup. Follow the [deployment guide](DEPLOY.md), [production environment template](.env.prod.example) and [Compose services](docker-compose.prod.yml).
+
+After a successful push build on `main`, [Verify hosted release](.github/workflows/verify-release.yml) waits up to 15 minutes for the matching healthy revision and checks the public portal links and sign-in pages. It sends no credentials or customer messages.
 
 To compare the live revision with GitHub, run
 

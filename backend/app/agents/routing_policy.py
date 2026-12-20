@@ -146,6 +146,20 @@ _ORDER_DESCRIPTION = re.compile(
     r"|\b(?:this|that)\s+(?:[\w-]+\s+){0,4}order\b",
     re.IGNORECASE,
 )
+
+
+# A standalone ETA question is not a report of a failed delivery.
+_HINGLISH_ETA = re.compile(
+    r"(?:(?:aur|please|pls|mera|meri|yeh?|woh?|uska|iska|order|parcel|package|delivery|#?\d+)\s+)*"
+    r"(?:kab(?: tak)? (?:deliver hog[ai]|aayega|ayega|aayegi|milegi|milega|pahunchega|pahuchega|hog[ai])"
+    r"|deliver kab(?: tak)? hog[ai])[\s?!.]*", re.IGNORECASE,
+)
+
+
+def is_hinglish_eta(message: str) -> bool:
+    return bool(_HINGLISH_ETA.fullmatch(" ".join(message.split())))
+
+
 _DELIVERY_DATE_QUESTION = re.compile(
     r"\bwhen\b.*\bdeliver(?:ed|y)?\b|\bdeliver(?:ed|y)?\b.*\b(?:date|when)\b"
     r"|\b(?:what|which)\s+date\b.*\bdeliver(?:ed|y)?\b",
@@ -160,8 +174,19 @@ def is_descriptive_order_lookup(message: str) -> bool:
     return bool(_ORDER_DESCRIPTION.search(message)) and not _ORDER_ACTION_REQUEST.search(message)
 
 
+def is_arrival_followup(message: str) -> bool:
+    return not re.search(r"\d", message) and (
+        is_hinglish_eta(message) or bool(re.fullmatch(
+            r"(?:and )?when will (?:it|my order|the package) (?:arrive|be delivered)[?!.]*",
+            " ".join(message.split()), re.I,
+        ))
+    )
+
+
 def is_order_delivery_date_question(message: str) -> bool:
-    return bool(_DELIVERY_DATE_QUESTION.search(message)) and not _ORDER_ACTION_REQUEST.search(message)
+    return is_arrival_followup(message) or is_hinglish_eta(message) or (
+        bool(_DELIVERY_DATE_QUESTION.search(message)) and not _ORDER_ACTION_REQUEST.search(message)
+    )
 
 
 def telemetry_intent(value: str) -> str:

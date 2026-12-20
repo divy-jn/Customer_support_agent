@@ -20,14 +20,17 @@ from app.agents.graph import customer_support_graph, AgentState
 from app.agents.domain_graph import domain_support_graph
 from app.agents.approval_service import (
     execute_approved_action,
-    validate_approval,
     claim_pending_approval_in_session,
     ApprovalClaimOutcome,
+    ApprovalExecutionResult,
 )
-from app.models import ApprovalStatus, PendingApproval
+from app.models import ApprovalStatus
+from app.cancellation import Decision
+from app import approval_recovery
 from app.order_triage import handle_triage_action, order_triage
-from app.email_service import send_escalation_email
-from app.tools import complete_pending_handoff, get_pending_handoff, lookup_customer
+from app.websocket.agent_channel import AgentChannel
+from app.websocket.approval_events import ApprovalEvent
+from app.tools import complete_pending_handoff, get_pending_handoff
 from app.guardrails import validate_input, validate_output, get_rejection_message
 from app.agents.response_composer import remove_unconfirmed_handoff_claims
 from app.middleware.tracking import emit_workflow_turn
@@ -157,6 +160,26 @@ async def _mutate_session(session_id: str, mutator_fn, allow_retry: bool = True,
         return await _get_session(session_id, customer_id)
         
     return await _execute_cas(session_id, _load_fn, mutator_fn, retries)
+
+
+async def publish_receipt(session_id, customer_id, receipt):
+    if not await session_store.get_session(session_id):
+        return  # A reconnect restores this receipt directly from the spool.
+
+    def append(s):
+        if any(m.get("message_id") == receipt["message_id"] for m in s["conversation_history"]):
+            return False
+        p = s.get("pending_approval") or {}
+        if p.get("operation_key") == receipt["approval"]["operation_key"]:
+            s.pop("pending_approval", None)
+        s["conversation_history"].append(receipt)
+        return True
+
+    _, added = await _mutate_session(session_id, append, customer_id=customer_id)
+    if added:
+        await manager.send_personal_message({
+            **receipt, "type": "agent_response", "message": receipt["content"], "agent_name": "Adi",
+        }, session_id)
 
 
 async def get_all_active_sessions() -> list:
@@ -310,12 +333,16 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                     return True
                 session, _ = await _mutate_session(session_id, _set_cust_name, allow_retry=True, customer_id=customer_id)
         except Exception as e:
-            logger.warning(f"Could not load customer name for {customer_id}: {e}")
+            logger.warning(f"Could not load customer name for {customer_id}: {type(e).__name__}")
 
     history = list(session.get("conversation_history", []))
+    try:
+        await asyncio.to_thread(approval_recovery.restore, session_id, customer_id, history)
+    except Exception:
+        logger.exception("Could not restore approval receipts")
     pending_app = session.get("pending_approval")
     if pending_app and pending_app.get("status") == "pending":
-        has_approval = any(msg.get("approval") for msg in history if isinstance(msg, dict))
+        has_approval = bool(history and (history[-1].get("approval") or {}).get("approval_id") == pending_app.get("approval_id"))
         if not has_approval:
             history.append({
                 "role": "agent",
@@ -348,7 +375,10 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
         except Exception:
             logger.warning("Order triage restoration unavailable", exc_info=True)
             welcome["order_triage"] = {"status": "unavailable", "message": "Order help could not be restored. Try opening it again."}
-    await manager.send_personal_message(welcome, session_id)
+    if len(manager._tabs.get(session_id, ())) > 1:
+        await websocket.send_json(welcome)
+    else:
+        await manager.send_personal_message(welcome, session_id)
 
     rate_limit_window = 60
     rate_limit_max = settings.ws_message_rate_limit
@@ -398,7 +428,20 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                 await websocket.send_json({"type": "order_triage", **result})
                 continue
 
-            message = data.get("message", "").strip()
+            decision = None
+            if data.get("type") == "approval_response":
+                try:
+                    decision = Decision.model_validate(data)
+                except ValueError:
+                    await websocket.send_json({"type": "error", "message": "Check the order and required details, then try again."})
+                    continue
+                message = f"{decision.decision.title()} {decision.action.replace('_', ' ')} for order #{decision.order_id}"
+            else:
+                raw_message = data.get("message", "")
+                if not isinstance(raw_message, str):
+                    await websocket.send_json({"type": "error", "message": "Please send a text message."})
+                    continue
+                message = raw_message.strip()
             client_request_id = data.get("client_request_id")
             if not client_request_id:
                 await manager.send_personal_message({
@@ -443,7 +486,7 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                     request_uuid = str(uuid.UUID(client_request_id))
                 except ValueError:
                     pass
-            if request_uuid:
+            if request_uuid and not decision:
                 try:
                     pending_handoff = await asyncio.to_thread(get_pending_handoff, customer_id, request_uuid)
                 except Exception:
@@ -464,7 +507,10 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                 continue
 
             def _append_customer(s):
+                if any(msg.get("client_request_id") == client_request_id for msg in s["conversation_history"]):
+                    return False
                 s["conversation_history"].append({
+                    "client_request_id": client_request_id,
                     "role": "customer",
                     "content": message,
                     "sanitized": sanitized_message,
@@ -472,10 +518,20 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                     "pii_detected": guard_result.pii_detected,
                 })
                 return True
-            if not pending_handoff:
-                session, _ = await _mutate_session(
+            if decision:
+                session = await _get_session(session_id, customer_id)
+            elif not pending_handoff:
+                session, added = await _mutate_session(
                     session_id, _append_customer, allow_retry=True, customer_id=customer_id,
                 )
+                if not added:
+                    await websocket.send_json({"type": "error", "message": "This message was already received."})
+                    continue
+                await manager.send_to_tabs({
+                    "type": "customer_message", "message": message,
+                    "client_request_id": client_request_id,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }, session_id, exclude=websocket)
 
             # Broadcast to monitoring agents
             await manager.broadcast_to_agents({
@@ -517,7 +573,7 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                         
                     session, _ = await _mutate_session(session_id, _repair_mode, allow_retry=True, customer_id=customer_id)
             except Exception as e:
-                logger.error(f"Failed to load durable escalation state for session {session_id}: {e}")
+                logger.error(f"Failed to load durable escalation state for session {session_id}: {type(e).__name__}")
                 await manager.send_personal_message({
                     "type": "error",
                     "message": "I'm experiencing a technical issue verifying session state. Please try again.",
@@ -528,53 +584,35 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
 
             # If human agent has taken over, do NOT run ANY AI logic
             if session.get("mode") == "human" and not pending_handoff:
+                if decision:
+                    await websocket.send_json({"type": "error", "message": "A support agent is handling this chat. No action submitted."})
                 continue
 
             # Check if this is an approval response for a pending action
             pending = None if pending_handoff else session.get("pending_approval")
             clean_msg = message.lower().strip()
-            is_rejection = (
-                clean_msg in ("no", "nope", "nah", "cancel", "don't", "dont", "stop", "never mind")
-                or clean_msg.startswith("no,")
-                or clean_msg.startswith("no ")
-                or "do not" in clean_msg
-                or "don't" in clean_msg
-                or "dont" in clean_msg
-                or "cancel this" in clean_msg
-            )
-            is_confirmation = (
-                not is_rejection and (
-                    clean_msg in ("yes", "yeah", "yep", "sure", "ok", "okay", "go ahead", "proceed", "confirm", "do it")
-                    or clean_msg.startswith("yes,")
-                    or clean_msg.startswith("yes ")
-                    or clean_msg.startswith("confirm ")
-                    or clean_msg.startswith("proceed ")
-                )
-            )
-
             pending_action = pending.get("action") if pending else None
             pending_domain = "order" if pending_action == "cancel_order" else "payment" if pending_action == "process_refund" else None
             ws_state = session.get("workflow_state") or {}
             active_domain = ws_state.get("active_domain")
 
-            explicitly_matches_pending = False
-            if pending and not is_rejection:
-                oid_param = str(pending.get("params", {}).get("order_id", ""))
-                has_oid = bool(oid_param and oid_param in clean_msg)
-                if pending_action == "cancel_order":
-                    explicitly_matches_pending = bool(has_oid or ("cancel" in clean_msg and "order" in clean_msg))
-                elif pending_action == "process_refund":
-                    explicitly_matches_pending = bool(has_oid or "refund" in clean_msg)
+            if decision and (not decision.matches(pending) or pending.get("status") != "pending"):
+                await websocket.send_json({
+                    "type": "agent_response",
+                    "message": "This action is already being processed or has already been completed.",
+                    "approval": {"approval_id": decision.approval_id, "action": decision.action,
+                                 "params": {"order_id": decision.order_id}, "status": "already_claimed"},
+                })
+                continue
 
-            # Cross-domain Ambiguity Guard:
-            # If active domain does not match the pending approval's domain, a bare confirmation
-            # is ambiguous (customer may be answering an informational turn in product/general).
-            if pending and is_confirmation and active_domain != pending_domain and not explicitly_matches_pending:
+            if pending and not decision and pending.get("status") == "pending" and re.match(
+                r"^(yes|yep|yeah|ok|okay|confirm|sure|proceed|go ahead|do it)\b", clean_msg
+            ):
                 action_desc = "cancellation" if pending_action == "cancel_order" else "refund"
                 order_ref = pending.get("params", {}).get("order_id")
                 clarification_msg = (
                     f"You have a pending {action_desc} request for order #{order_ref}. "
-                    f"Did you want to confirm that {action_desc}, or were you referring to our previous discussion?"
+                    "Use the buttons below to make your choice. No changes have been made."
                 )
                 emit_workflow_turn({
                     "session_id": session_id,
@@ -602,21 +640,12 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                 }, session_id)
                 continue
 
-            # If user sent rejection while in a different domain without referencing the action,
-            # treat it as part of that domain (e.g. "no, thanks" to product agent) rather than cancelling approval.
-            is_valid_rejection = is_rejection and (
-                active_domain == pending_domain
-                or (pending and str(pending.get("params", {}).get("order_id", "")) in clean_msg)
-                or (pending and ("cancel" in clean_msg or "refund" in clean_msg))
-                or (clean_msg in ("no", "nope", "nah", "cancel", "stop", "never mind") and active_domain == pending_domain)
-            )
-
-            if pending and is_valid_rejection:
+            if pending and decision and decision.decision == "reject":
                 # Customer cancelled the pending action
                 def _approve_reject(s):
                     p = s.get("pending_approval")
-                    if p:
-                        p["status"] = ApprovalStatus.CANCELLED.value
+                    if s.get("mode") == "human" or not decision.matches(p) or p.get("status") != "pending":
+                        return False
                     s.pop("pending_approval", None)
                     s["conversation_history"].append({
                         "role": "agent",
@@ -630,7 +659,10 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                         },
                     })
                     return True
-                session, _ = await _mutate_session(session_id, _approve_reject, allow_retry=True, customer_id=customer_id)
+                session, rejected = await _mutate_session(session_id, _approve_reject, allow_retry=True, customer_id=customer_id)
+                if not rejected:
+                    await websocket.send_json({"type": "error", "message": "That request is no longer pending."})
+                    continue
                 emit_workflow_turn({
                     "session_id": session_id,
                     "customer_id": customer_id,
@@ -657,7 +689,7 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                 }, session_id)
                 continue
 
-            elif pending and (is_confirmation or explicitly_matches_pending):
+            elif pending and decision and decision.decision == "confirm":
                 # If resuming from a different domain, restore pending domain as active
                 if active_domain and active_domain != pending_domain and pending_domain:
                     def _resume_pending_domain(s):
@@ -681,22 +713,26 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                                 ws["payment_state"]["domain_status"] = "in_progress"
                             return True
                         return False
-                    await _mutate_session(session_id, _resume_pending_domain, allow_retry=True, customer_id=customer_id)
 
                 # Authoritative single trusted claim entrypoint
                 claim_outcome: ApprovalClaimOutcome | None = None
-                claim_reason: str | None = None
 
                 def _claim_mutator(s):
-                    nonlocal claim_outcome, claim_reason
-                    outcome, reason = claim_pending_approval_in_session(
+                    nonlocal claim_outcome
+                    if s.get("mode") == "human" or not decision.matches(s.get("pending_approval")):
+                        claim_outcome = ApprovalClaimOutcome.ALREADY_CLAIMED
+                        return False
+                    outcome, _ = claim_pending_approval_in_session(
                         session_data=s,
                         authenticated_customer_id=customer_id,
                         session_id=session_id,
                     )
                     claim_outcome = outcome
-                    claim_reason = reason
-                    return outcome == ApprovalClaimOutcome.CLAIMED
+                    if outcome == ApprovalClaimOutcome.CLAIMED:
+                        if active_domain and active_domain != pending_domain:
+                            _resume_pending_domain(s)
+                        return True
+                    return False
 
                 try:
                     session, claimed = await _mutate_session(session_id, _claim_mutator, allow_retry=False, customer_id=customer_id)
@@ -709,151 +745,17 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                         raise e
 
                 if not claimed:
-                    if claim_outcome == ApprovalClaimOutcome.IDENTITY_MISMATCH:
-                        emit_workflow_turn({
-                            "session_id": session_id,
-                            "customer_id": customer_id,
-                            "architecture_mode": settings.agent_architecture_mode,
-                            "outcome": "approval_failed",
-                            "approval_id": pending.get("approval_id"),
-                            "approval_action": pending.get("action"),
-                            "approval_status": "failed",
-                            "pending_approval": False,
-                            "escalated": False,
-                        })
-                        await manager.send_personal_message({
-                            "type": "agent_response",
-                            "message": "Approval blocked: Identity mismatch.",
-                            "approval": {
-                                "approval_id": pending.get("approval_id"),
-                                "action": pending.get("action"),
-                                "params": pending.get("params"),
-                                "status": "failed",
-                                "error": "Identity mismatch",
-                            },
-                            "agent_name": "Adi",
-                            "escalated": False,
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                        }, session_id)
-                        continue
-
-                    if claim_outcome == ApprovalClaimOutcome.SESSION_MISMATCH:
-                        emit_workflow_turn({
-                            "session_id": session_id,
-                            "customer_id": customer_id,
-                            "architecture_mode": settings.agent_architecture_mode,
-                            "outcome": "approval_failed",
-                            "approval_id": pending.get("approval_id"),
-                            "approval_action": pending.get("action"),
-                            "approval_status": "failed",
-                            "pending_approval": False,
-                            "escalated": False,
-                        })
-                        await manager.send_personal_message({
-                            "type": "agent_response",
-                            "message": "Approval blocked: Session mismatch.",
-                            "approval": {
-                                "approval_id": pending.get("approval_id"),
-                                "action": pending.get("action"),
-                                "params": pending.get("params"),
-                                "status": "failed",
-                                "error": "Session mismatch",
-                            },
-                            "agent_name": "Adi",
-                            "escalated": False,
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                        }, session_id)
-                        continue
-
-                    if claim_outcome == ApprovalClaimOutcome.SIGNATURE_FAILED:
-                        emit_workflow_turn({
-                            "session_id": session_id,
-                            "customer_id": customer_id,
-                            "architecture_mode": settings.agent_architecture_mode,
-                            "outcome": "approval_failed",
-                            "approval_id": pending.get("approval_id"),
-                            "approval_action": pending.get("action"),
-                            "approval_status": "failed",
-                            "pending_approval": False,
-                            "escalated": False,
-                        })
-                        await manager.send_personal_message({
-                            "type": "agent_response",
-                            "message": "Approval blocked: Cryptographic signature mismatch or tampering detected.",
-                            "approval": {
-                                "approval_id": pending.get("approval_id"),
-                                "action": pending.get("action"),
-                                "params": pending.get("params"),
-                                "status": "failed",
-                                "error": "Signature mismatch or tampering",
-                            },
-                            "agent_name": "Adi",
-                            "escalated": False,
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                        }, session_id)
-                        continue
-
                     if claim_outcome == ApprovalClaimOutcome.EXPIRED:
                         def _cleanup_expired(s):
+                            if not decision.matches(s.get("pending_approval")):
+                                return False
                             s.pop("pending_approval", None)
                             return True
                         await _mutate_session(session_id, _cleanup_expired, allow_retry=True, customer_id=customer_id)
-                        emit_workflow_turn({
-                            "session_id": session_id,
-                            "customer_id": customer_id,
-                            "architecture_mode": settings.agent_architecture_mode,
-                            "outcome": "approval_failed",
-                            "approval_id": pending.get("approval_id"),
-                            "approval_action": pending.get("action"),
-                            "approval_status": "expired",
-                            "pending_approval": False,
-                            "escalated": False,
-                        })
-                        await manager.send_personal_message({
-                            "type": "agent_response",
-                            "message": "This approval request has expired. Please submit a new request if you still need assistance.",
-                            "approval": {
-                                "approval_id": pending.get("approval_id"),
-                                "action": pending.get("action"),
-                                "params": pending.get("params"),
-                                "status": "expired",
-                            },
-                            "agent_name": "Adi",
-                            "escalated": False,
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                        }, session_id)
-                        continue
-                    else:
-                        def _cleanup_unclaimable(s):
-                            s.pop("pending_approval", None)
-                            return True
-                        await _mutate_session(session_id, _cleanup_unclaimable, allow_retry=True, customer_id=customer_id)
-
-                        emit_workflow_turn({
-                            "session_id": session_id,
-                            "customer_id": customer_id,
-                            "architecture_mode": settings.agent_architecture_mode,
-                            "outcome": "approval_failed",
-                            "approval_id": pending.get("approval_id"),
-                            "approval_action": pending.get("action"),
-                            "approval_status": "already_claimed",
-                            "pending_approval": False,
-                            "escalated": False,
-                        })
-                        await manager.send_personal_message({
-                            "type": "agent_response",
-                            "message": "This action is already being processed or has already been completed.",
-                            "approval": {
-                                "approval_id": pending.get("approval_id"),
-                                "action": pending.get("action"),
-                                "params": pending.get("params"),
-                                "status": "already_claimed",
-                            },
-                            "agent_name": "Adi",
-                            "escalated": False,
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                        }, session_id)
-                        continue
+                    event = ApprovalEvent.blocked(pending, claim_outcome)
+                    emit_workflow_turn(event.workflow_turn(session_id, customer_id, settings.agent_architecture_mode))
+                    await manager.send_personal_message(event.frame(), session_id)
+                    continue
 
                 # 4. Successfully claimed! Execute within trusted boundary
                 emit_workflow_turn({
@@ -869,7 +771,7 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                 })
                 await manager.send_personal_message({
                     "type": "agent_response",
-                    "message": "Processing your requested action with the authoritative system...",
+                    "message": f"Checking your request for order #{decision.order_id}...",
                     "approval": {
                         "approval_id": pending.get("approval_id"),
                         "action": pending.get("action"),
@@ -881,116 +783,37 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 }, session_id)
 
-                exec_result = await execute_approved_action(
-                    approval=session.get("pending_approval") or pending,
-                    authenticated_customer_id=customer_id,
-                    session_id=session_id,
-                )
-
-                output_guard = validate_output(exec_result.response_text)
-                final_response_text = output_guard.sanitized_text
-
-                if exec_result.success:
-                    def _finalize_success(s):
-                        p = s.get("pending_approval")
-                        if p:
-                            p["status"] = ApprovalStatus.SUCCEEDED.value
-                        s.pop("pending_approval", None)
-                        s["conversation_history"].append({
-                            "role": "agent",
-                            "content": final_response_text,
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                            "approval": {
-                                "approval_id": pending.get("approval_id"),
-                                "action": pending.get("action"),
-                                "params": pending.get("params"),
-                                "status": "succeeded",
-                                "operation_key": pending.get("operation_key"),
-                                "authoritative": True,
-                            },
-                        })
-                        ws = s.get("workflow_state")
-                        if isinstance(ws, dict):
-                            if pending_domain == "order" and isinstance(ws.get("order_state"), dict):
-                                ws["order_state"]["domain_status"] = "completed"
-                            elif pending_domain == "payment" and isinstance(ws.get("payment_state"), dict):
-                                ws["payment_state"]["domain_status"] = "completed"
-                        return True
-                    await _mutate_session(session_id, _finalize_success, allow_retry=True, customer_id=customer_id)
-                    emit_workflow_turn({
-                        "session_id": session_id,
-                        "customer_id": customer_id,
-                        "architecture_mode": settings.agent_architecture_mode,
-                        "outcome": "approval_succeeded",
-                        "approval_id": pending.get("approval_id"),
-                        "approval_action": pending.get("action"),
-                        "approval_status": "succeeded",
-                        "pending_approval": False,
-                        "escalated": False,
-                    })
-                    await manager.send_personal_message({
-                        "type": "agent_response",
-                        "message": final_response_text,
-                        "approval": {
-                            "approval_id": pending.get("approval_id"),
-                            "action": pending.get("action"),
-                            "params": pending.get("params"),
-                            "status": "succeeded",
-                            "operation_key": pending.get("operation_key"),
-                            "authoritative": True,
-                        },
-                        "agent_name": "Adi",
-                        "escalated": False,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    }, session_id)
+                claimed_approval = session.get("pending_approval") or pending
+                reserved = False
+                try:
+                    await asyncio.to_thread(approval_recovery.reserve, claimed_approval)
+                    reserved = True
+                except Exception:
+                    logger.exception("Cannot persist approval before execution")
+                    exec_result = ApprovalExecutionResult(
+                        success=False, action=pending_action, operation_key=pending["operation_key"],
+                        status=ApprovalStatus.FAILED, error="Recovery storage unavailable",
+                        response_text="I could not safely submit this request. Please try again later.",
+                    )
                 else:
-                    def _finalize_failure(s):
-                        p = s.get("pending_approval")
-                        if p:
-                            p["status"] = ApprovalStatus.FAILED.value
-                        s.pop("pending_approval", None)
-                        s["conversation_history"].append({
-                            "role": "agent",
-                            "content": final_response_text,
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                            "approval": {
-                                "approval_id": pending.get("approval_id"),
-                                "action": pending.get("action"),
-                                "params": pending.get("params"),
-                                "status": "uncertain" if exec_result.is_uncertain else "failed",
-                                "error": exec_result.error,
-                                "authoritative": True,
-                            },
-                        })
-                        return True
-                    await _mutate_session(session_id, _finalize_failure, allow_retry=True, customer_id=customer_id)
-                    outcome_name = "approval_uncertain" if exec_result.is_uncertain else "approval_failed"
-                    emit_workflow_turn({
-                        "session_id": session_id,
-                        "customer_id": customer_id,
-                        "architecture_mode": settings.agent_architecture_mode,
-                        "outcome": outcome_name,
-                        "approval_id": pending.get("approval_id"),
-                        "approval_action": pending.get("action"),
-                        "approval_status": "failed",
-                        "pending_approval": False,
-                        "escalated": False,
-                    })
-                    await manager.send_personal_message({
-                        "type": "agent_response",
-                        "message": final_response_text,
-                        "approval": {
-                            "approval_id": pending.get("approval_id"),
-                            "action": pending.get("action"),
-                            "params": pending.get("params"),
-                            "status": "uncertain" if exec_result.is_uncertain else "failed",
-                            "error": exec_result.error,
-                            "authoritative": True,
-                        },
-                        "agent_name": "Adi",
-                        "escalated": False,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    }, session_id)
+                    exec_result = await execute_approved_action(
+                        approval=claimed_approval,
+                        authenticated_customer_id=customer_id,
+                        session_id=session_id,
+                        **({"cancellation": decision.cancellation()} if pending_action == "cancel_order" else {}),
+                    )
+
+                event = ApprovalEvent.executed(pending, exec_result, validate_output(exec_result.response_text).sanitized_text)
+                await _mutate_session(
+                    session_id, lambda current: event.finalize(current, decision, pending_domain), customer_id=customer_id,
+                )
+                if reserved:
+                    try:
+                        await asyncio.to_thread(approval_recovery.finish, pending["operation_key"], exec_result.is_uncertain)
+                    except Exception:
+                        logger.exception("Approval recovery record retained for verification")
+                emit_workflow_turn(event.workflow_turn(session_id, customer_id, settings.agent_architecture_mode))
+                await manager.send_personal_message(event.frame(), session_id)
                 continue
 
 
@@ -1158,6 +981,8 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                     )
                 )
 
+                reply_id = str(uuid.uuid4())
+
                 def _apply_graph_result(s):
                     if s.get("mode") == "human" and not is_escalated:
                         return False
@@ -1165,6 +990,9 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                         s["mode"] = "human"
                     
                     if p:
+                        current = s.get("pending_approval") or {}
+                        if current.get("approval_id") != old_p_id or current.get("status", "pending") != "pending":
+                            return False
                         s["pending_approval"] = p
                         if is_new_proposal:
                             s["pending_approval"]["original_message"] = message
@@ -1181,6 +1009,7 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                     }
 
                     agent_entry = {
+                        "message_id": reply_id,
                         "role": "agent",
                         "content": response_text,
                         "escalated": is_escalated,
@@ -1205,7 +1034,7 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                         continue
                 except RuntimeError as e:
                     if "Concurrency conflict" in str(e):
-                        logger.error(f"CAS conflict on graph result for session {session_id}: {e}")
+                        logger.error(f"CAS conflict on graph result for session {session_id}: {type(e).__name__}")
                         await manager.send_personal_message({
                             "type": "error",
                             "message": "The conversation was updated in another window. Please try your request again.",
@@ -1217,6 +1046,7 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
 
                 # Send response to customer
                 response_payload = {
+                    "message_id": reply_id,
                     "type": "agent_response",
                     "session_id": session_id,
                     "message": response_text,
@@ -1258,7 +1088,7 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
                     })
 
             except Exception as e:
-                logger.error(f"LangGraph error for session {session_id}: {e}")
+                logger.error(f"LangGraph error for session {session_id}: {type(e).__name__}")
                 emit_workflow_turn({
                     "session_id": session_id,
                     "customer_id": customer_id,
@@ -1279,7 +1109,7 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
     except asyncio.CancelledError:
         pass
     except Exception as e:
-        logger.error(f"Error in customer websocket: {e}")
+        logger.error(f"Error in customer websocket: {type(e).__name__}")
         
     finally:
         manager.disconnect_customer(session_id, websocket)
@@ -1298,325 +1128,5 @@ async def handle_customer_ws(websocket: WebSocket, session_id: str | None = None
 
 
 async def handle_agent_ws(websocket: WebSocket, session_id: str):
-    """
-    Handler for agent dashboard WebSocket connections.
-    Allows agents to monitor and take over customer conversations.
-    """
-    await manager.connect_agent(websocket, session_id)
-
-    try:
-        # Send current conversation history to the agent
-        session = await _get_session(session_id)
-        cust_id = session.get("customer_id")
-        if cust_id:
-            try:
-                from app.persistence.escalation import ensure_durable_escalation_state
-                from app.models import EscalationLifecycleStatus
-                d_status = await asyncio.to_thread(ensure_durable_escalation_state, session_id, cust_id)
-                if d_status == EscalationLifecycleStatus.ACTIVE and session.get("mode") != "human":
-                    def _set_mode(s):
-                        s["mode"] = "human"
-                        return True
-                    session, _ = await _mutate_session(session_id, _set_mode, allow_retry=True)
-            except Exception as e:
-                logger.debug(f"Could not sync initial agent ws durable state: {e}")
-
-        await websocket.send_text(json.dumps({
-            "type": "session_state",
-            "session_id": session_id,
-            "conversation_history": session.get("conversation_history", []),
-            "customer_id": session.get("customer_id"),
-            "mode": session.get("mode", "ai"),
-        }))
-
-        while True:
-            try:
-                raw = await websocket.receive_text()
-            except RuntimeError as e:
-                logger.warning(f"WebSocket RuntimeError (agent likely disconnected): {e}")
-                break
-            try:
-                data = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-
-            msg_type = data.get("type", "")
-
-            if msg_type == "agent_message":
-                session = await _get_session(session_id)
-                # Keep AI and human modes mutually exclusive.
-                if session.get("mode") != "human":
-                    customer_id = session.get("customer_id")
-                    if customer_id:
-                        try:
-                            from app.persistence.escalation import ensure_durable_escalation_state
-                            from app.models import EscalationLifecycleStatus
-                            d_status = await asyncio.to_thread(ensure_durable_escalation_state, session_id, customer_id)
-                            if d_status == EscalationLifecycleStatus.ACTIVE:
-                                def _sync_human(s):
-                                    s["mode"] = "human"
-                                    return True
-                                session, _ = await _mutate_session(session_id, _sync_human, allow_retry=True)
-                        except Exception:
-                            pass
-
-                if session.get("mode") != "human":
-                    await websocket.send_text(json.dumps({
-                        "type": "error",
-                        "message": "Take over the conversation before sending a human-agent reply.",
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    }))
-                    continue
-
-                # Human agent is sending a message to the customer
-                agent_message = data.get("message", "").strip()
-                agent_name = data.get("agent_name", "Support Agent")
-
-                if not agent_message:
-                    continue
-
-                raw_message_id = data.get("client_message_id")
-                try:
-                    message_id = str(uuid.uuid4() if raw_message_id is None else uuid.UUID(raw_message_id))
-                except (ValueError, TypeError, AttributeError):
-                    await websocket.send_text(json.dumps({
-                        "type": "error", "message": "Invalid message ID. Please try again.",
-                    }))
-                    continue
-
-                timestamp = datetime.now(timezone.utc).isoformat()
-                entry = {
-                    "role": "agent",
-                    "content": agent_message,
-                    "timestamp": timestamp,
-                    "human_agent": True,
-                    "agent_name": agent_name,
-                    "message_id": message_id,
-                }
-
-                def _agent_message(s):
-                    history = s["conversation_history"]
-                    if s.get("mode") != "human" or any(
-                        item.get("human_agent") and item.get("message_id") == message_id for item in history
-                    ):
-                        return False
-                    history.append(entry)
-                    return True
-
-                session, saved = await _mutate_session(session_id, _agent_message, allow_retry=True)
-                if not saved:
-                    if session.get("mode") != "human":
-                        await websocket.send_text(json.dumps({
-                            "type": "error",
-                            "message": "Take over the conversation before sending a human-agent reply.",
-                        }))
-                    continue
-
-                out_msg = {
-                    "type": "human_message",
-                    "session_id": session_id,
-                    "message": agent_message,
-                    "agent_name": agent_name,
-                    "timestamp": timestamp,
-                    "message_id": message_id,
-                }
-                await manager.send_personal_message(out_msg, session_id)
-                await manager.broadcast_to_agents(out_msg, session_id)
-
-            elif msg_type == "takeover":
-                # Persist the takeover before changing Redis/in-memory session mode.
-                client_request_id_str = data.get("client_request_id")
-                session = await _get_session(session_id)
-                customer_id = session.get("customer_id")
-
-                if not customer_id:
-                    try:
-                        from app.tools import supabase
-                        row = await asyncio.to_thread(
-                            supabase.table("session_escalation_state")
-                            .select("customer_id").eq("session_id", session_id).execute
-                        )
-                        if row.data and row.data[0].get("customer_id"):
-                            customer_id = row.data[0]["customer_id"]
-                            def _set_cust(s):
-                                s["customer_id"] = customer_id
-                                return True
-                            session, _ = await _mutate_session(session_id, _set_cust, allow_retry=True)
-                    except Exception as e:
-                        logger.debug(f"Failed to fetch customer_id from table: {e}")
-
-                if not client_request_id_str or not customer_id:
-                    await websocket.send_text(json.dumps({
-                        "type": "error",
-                        "message": "Takeover requires a valid request ID and customer session.",
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    }))
-                    continue
-
-                try:
-                    from app.persistence.escalation import ensure_durable_escalation_state
-                    from app.models import EscalationLifecycleStatus
-                    durable_status = await asyncio.to_thread(
-                        ensure_durable_escalation_state, session_id, customer_id
-                    )
-
-                    if durable_status != EscalationLifecycleStatus.ACTIVE:
-                        from app.escalation.service import (
-                            EscalationService, EscalationRequest, IdempotencyConflict
-                        )
-                        latest_customer_message = next(
-                            (
-                                item.get("content", "")
-                                for item in reversed(session.get("conversation_history", []))
-                                if item.get("role") == "customer"
-                            ),
-                            "",
-                        )
-                        request = EscalationRequest(
-                            customer_id=customer_id,
-                            session_id=session_id,
-                            client_request_id=uuid.UUID(client_request_id_str),
-                            sentiment="neutral",
-                            urgency="normal",
-                            last_message=latest_customer_message,
-                            customer_notification_required=False,
-                        )
-                        result = await asyncio.to_thread(
-                            EscalationService.escalate_session, request
-                        )
-                        try:
-                            from app.email_service import send_escalation_email
-                            await asyncio.to_thread(
-                                send_escalation_email,
-                                customer_email=None,
-                                customer_name=None,
-                                session_id=session_id,
-                                reason="Human agent takeover",
-                                sentiment="neutral",
-                                urgency="normal"
-                            )
-                        except Exception as mail_err:
-                            logger.debug(f"Escalation email dispatch skipped: {mail_err}")
-                        if not (result.is_success or result.status == "bypassed"):
-                            await websocket.send_text(json.dumps({
-                                "type": "error",
-                                "message": result.error or result.message or "Could not persist takeover.",
-                                "timestamp": datetime.now(timezone.utc).isoformat(),
-                            }))
-                            continue
-
-                    def _takeover(s):
-                        s["mode"] = "human"
-                        return True
-                    session, _ = await _mutate_session(
-                        session_id, _takeover, allow_retry=True
-                    )
-                    mode_msg = {
-                        "type": "mode_change",
-                        "mode": "human",
-                        "agent_name": data.get("agent_name", "Support Agent"),
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    }
-                    await manager.send_personal_message(mode_msg, session_id)
-                    await manager.broadcast_to_agents(mode_msg, session_id)
-                except Exception as e:
-                    logger.error(f"Failed to persist takeover for session {session_id}: {e}")
-                    await websocket.send_text(json.dumps({
-                        "type": "error",
-                        "message": "Could not take over this conversation. Please retry.",
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    }))
-
-            elif msg_type == "release":
-                # Agent is returning the conversation to the AI
-                client_request_id_str = data.get("client_request_id")
-                if not client_request_id_str:
-                    logger.error("Missing client_request_id for release.")
-                    await websocket.send_text(json.dumps({
-                        "type": "error",
-                        "message": "Missing client_request_id for release.",
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    }))
-                    continue
-                
-                session = await _get_session(session_id)
-                customer_id = session.get("customer_id")
-                if not customer_id:
-                    try:
-                        from app.tools import supabase
-                        row = await asyncio.to_thread(
-                            supabase.table("session_escalation_state")
-                            .select("customer_id").eq("session_id", session_id).execute
-                        )
-                        if row.data and row.data[0].get("customer_id"):
-                            customer_id = row.data[0]["customer_id"]
-                    except Exception:
-                        pass
-
-                if not customer_id:
-                    logger.error("No customer_id associated with session.")
-                    await websocket.send_text(json.dumps({
-                        "type": "error",
-                        "message": "No customer_id associated with session.",
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    }))
-                    continue
-                    
-                from app.escalation.service import EscalationService, ReleaseRequest, IdempotencyConflict
-                
-                try:
-                    req = ReleaseRequest(
-                        customer_id=customer_id,
-                        session_id=session_id,
-                        client_request_id=uuid.UUID(client_request_id_str)
-                    )
-                    res = await asyncio.to_thread(EscalationService.release_session, req)
-                    
-                    if res.status == "success":
-                        def _release(s):
-                            s["mode"] = "ai"
-                            return True
-                        session, _ = await _mutate_session(session_id, _release, allow_retry=True)
-                        mode_msg = {
-                            "type": "mode_change",
-                            "mode": "ai",
-                            "agent_name": data.get("agent_name", "AI Assistant"),
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                        }
-                        await manager.send_personal_message(mode_msg, session_id)
-                        await manager.broadcast_to_agents(mode_msg, session_id)
-                    else:
-                        logger.error(f"Release failed: {res.error}")
-                        await websocket.send_text(json.dumps({
-                            "type": "error",
-                            "message": res.error or res.message or "Release failed.",
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                        }))
-                        
-                except IdempotencyConflict as ic:
-                    logger.warning(f"Idempotency conflict on release: {ic}")
-                    def _release_conflict(s):
-                        s["mode"] = "ai"
-                        return True
-                    await _mutate_session(session_id, _release_conflict, allow_retry=True)
-                    mode_msg = {
-                        "type": "mode_change",
-                        "mode": "ai",
-                        "agent_name": data.get("agent_name", "AI Assistant"),
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    }
-                    await manager.send_personal_message(mode_msg, session_id)
-                    await manager.broadcast_to_agents(mode_msg, session_id)
-                except Exception as e:
-                    logger.error(f"Exception during release: {e}")
-                    await websocket.send_text(json.dumps({
-                        "type": "error",
-                        "message": "Exception during release. Please retry.",
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    }))
-
-    except WebSocketDisconnect:
-        pass
-    finally:
-        manager.disconnect_agent(websocket, session_id)
-        logger.info(f"Agent disconnected from session: {session_id}")
+    """Share the session store and conditional writes with the customer connection."""
+    await AgentChannel(websocket, session_id, manager, _get_session, _mutate_session).run()

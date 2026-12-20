@@ -9,7 +9,7 @@ test("light is the default and the chosen theme persists with no hydration error
         !message.text().includes("[HMR]")) warnings.push(message.text());
   });
 
-  await page.goto("/");
+  await page.goto("/support");
   const theme = page.getByRole("button", { name: "Dark mode", exact: true });
   const root = page.locator("html");
   await expect(root).toHaveAttribute("data-theme", "light");
@@ -33,7 +33,7 @@ test("light is the default and the chosen theme persists with no hydration error
 test("a saved dark theme is applied before React hydration", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("support-team-theme", "dark"));
   await page.route(/\/_next\/.*\.js(?:\?|$)/, (route) => route.abort());
-  await page.goto("/");
+  await page.goto("/support");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(page.locator("body")).toHaveCSS("background-color", "rgb(9, 9, 11)");
 });

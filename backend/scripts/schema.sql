@@ -351,6 +351,23 @@ GRANT EXECUTE ON FUNCTION public.get_pending_handoff(BIGINT, UUID) TO service_ro
 GRANT EXECUTE ON FUNCTION public.complete_pending_handoff(BIGINT, UUID) TO service_role;
 
 -- BEGIN ORDER MUTATION POLICY (also applied by rebuild_demo --add-order-mutation-policy)
+-- Keep free-text explanations out of order lookups and LLM context.
+CREATE TABLE IF NOT EXISTS public.order_cancellation_reasons (
+    order_id bigint PRIMARY KEY REFERENCES public.orders(id) ON DELETE CASCADE,
+    request_id uuid NOT NULL,
+    reason text NOT NULL CHECK (reason IN ('mistake','price','delay','address','change_item','payment','not_needed','other')),
+    explanation text,
+    recorded_at timestamptz NOT NULL DEFAULT now(),
+    CHECK ((reason = 'other' AND explanation IS NOT NULL AND length(btrim(explanation)) BETWEEN 1 AND 300)
+        OR (reason <> 'other' AND explanation IS NULL))
+);
+ALTER TABLE public.order_cancellation_reasons ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.order_cancellation_reasons FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT ON public.order_cancellation_reasons TO service_role;
+DROP POLICY IF EXISTS service_role_cancellation ON public.order_cancellation_reasons;
+CREATE POLICY service_role_cancellation ON public.order_cancellation_reasons
+    FOR ALL TO service_role USING (true) WITH CHECK (true);
+
 -- Generic RPC to execute idempotent operations
 CREATE OR REPLACE FUNCTION public.execute_idempotent_operation(
     p_customer_id BIGINT,
@@ -497,7 +514,17 @@ BEGIN
         ELSIF v_order_status IS DISTINCT FROM 'active' OR v_order_shipped_at IS NOT NULL THEN
             v_result := jsonb_build_object('error', 'Only active orders can be cancelled, and only before shipment. '
                 || 'Check the order status in Order help or contact support.');
+        ELSIF COALESCE(p_payload->>'reason', '') NOT IN
+            ('mistake','price','delay','address','change_item','payment','not_needed','other')
+            OR (p_payload->>'reason' = 'other' AND (
+                jsonb_typeof(p_payload->'explanation') IS DISTINCT FROM 'string'
+                OR NOT (p_payload->>'explanation' ~ '[^[:space:]]')
+                OR length(p_payload->>'explanation') > 300))
+            OR (p_payload->>'reason' <> 'other' AND p_payload->>'explanation' IS NOT NULL) THEN
+            v_result := jsonb_build_object('error', 'A valid cancellation reason is required. Explain Other.');
         ELSE
+            INSERT INTO public.order_cancellation_reasons(order_id, request_id, reason, explanation)
+            VALUES (p_canonical_target::bigint, p_client_request_id, p_payload->>'reason', btrim(p_payload->>'explanation'));
             UPDATE public.orders SET status = 'cancelled' WHERE id = p_canonical_target::BIGINT;
             v_result := jsonb_build_object('status', 'success', 'message', 'Order #' || p_canonical_target || ' has been cancelled');
         END IF;
@@ -2054,6 +2081,11 @@ CREATE TABLE IF NOT EXISTS public.customer_credits (
 );
 ALTER TABLE public.customer_credits ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.customer_credits FROM PUBLIC, anon, authenticated, service_role;
+-- Only a specialist's explicit demo action can link a simulated settlement.
+ALTER TABLE public.claim_resolution_acceptances
+    ADD COLUMN IF NOT EXISTS simulated_refund_reference text UNIQUE
+        REFERENCES public.payment_compensation_records(compensation_reference) DEFERRABLE INITIALLY DEFERRED,
+    ADD COLUMN IF NOT EXISTS simulated_refund_at timestamptz;
 -- END CLAIM RESOLUTION OFFERS
 
 -- BEGIN CLAIM REFUND RECONCILIATION
@@ -2070,6 +2102,24 @@ CREATE INDEX IF NOT EXISTS claim_refund_reconciliation_pending_idx
     ON public.claim_resolution_acceptances (refund_reconciliation_next_attempt_at, claim_id)
     WHERE refund_reconciliation_ticket_id IS NULL AND acceptance->'option'->>'type' = 'original_payment_method';
 -- END CLAIM REFUND RECONCILIATION
+
+-- BEGIN WORKER RECOVERY
+ALTER TABLE public.claim_resolution_acceptances
+    ADD COLUMN IF NOT EXISTS refund_reconciliation_attempts integer NOT NULL DEFAULT 0
+        CHECK (refund_reconciliation_attempts >= 0);
+ALTER TABLE public.claim_photo_receipts
+    ADD COLUMN IF NOT EXISTS routing_attempts integer NOT NULL DEFAULT 0 CHECK (routing_attempts >= 0),
+    ADD COLUMN IF NOT EXISTS routing_next_attempt_at timestamptz;
+
+-- One timestamp per logical poller, including when its queue is idle.
+CREATE TABLE IF NOT EXISTS public.claim_worker_heartbeats (
+    lane text PRIMARY KEY CHECK (lane IN ('fingerprint', 'authenticity', 'routing', 'credit', 'refund',
+                                         'vision-1', 'vision-2', 'vision-3', 'vision-4')),
+    polled_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+ALTER TABLE public.claim_worker_heartbeats ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.claim_worker_heartbeats FROM PUBLIC, anon, authenticated, service_role;
+-- END WORKER RECOVERY
 
 -- Force PostgREST to reload schema cache so changes are immediately visible
 NOTIFY pgrst, 'reload schema';

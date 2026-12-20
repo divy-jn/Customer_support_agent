@@ -103,7 +103,7 @@ class TestToolContracts:
         mock_supabase.table().select().eq().execute = mock_select.select().eq().execute
         mock_supabase.rpc().execute.return_value.data = {"error": "Shipped orders cannot be cancelled"}
         
-        res = json.loads(cancel_order(order_id=1, customer_id=7, client_request_id="test-req"))
+        res = json.loads(cancel_order(reason="mistake", order_id=1, customer_id=7, client_request_id="test-req"))
         assert res == {"error": "Shipped orders cannot be cancelled"}
         assert mock_supabase.rpc.call_args.args[1]["p_customer_id"] == 7
 

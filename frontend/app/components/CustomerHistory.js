@@ -1,5 +1,6 @@
 "use client";
 
+import { Receipt } from "./ClaimResolution";
 import { API_BASE } from "../lib/api";
 import { getPortalToken } from "../lib/supabase-auth";
 import { useEffect, useRef, useState } from "react";
@@ -30,6 +31,36 @@ function useHistoryRead(path, token) {
   if (result?.path !== path || result.attempt !== attempt) return { notice: <p role="status">Loading…</p> };
   if (result.failed) return { notice: <button className="ui-link" onClick={() => retry(attempt + 1)}>Could not load. Retry</button> };
   return result;
+}
+
+function SavedResolutions({ token }) {
+  const [offset, setOffset] = useState(0);
+  const [selected, setSelected] = useState(null);
+  const { data, notice } = useHistoryRead(`resolutions?offset=${offset}`, token);
+  if (selected) return (
+    <div className="space-y-2 py-3 text-sm">
+      <button className="ui-link" onClick={() => setSelected(null)}>Back to refunds and credits</button>
+      <p>Order #{selected.order_id} · Demo transactions only</p>
+      <Receipt token={token} choice={selected} url={`${API_BASE}/api/v1/claims/${selected.claim_id}`} />
+    </div>
+  );
+  return (
+    <div className="space-y-2 py-3 text-sm">
+      {notice}
+      {data?.items.length === 0 && <p>No refunds or credits yet.</p>}
+      {data?.items.map((item) => (
+        <button key={item.claim_id} className="block w-full rounded-lg bg-[var(--bg-subtle)] p-3 text-left hover:underline"
+          onClick={() => setSelected(item)}>
+          Order #{item.order_id} · {item.option.type === "optional_store_credit" ? "Credit" : "Refund"} · INR {item.amount_inr}
+          <time className="block text-xs text-[var(--text-secondary)]">{new Date(item.accepted_at).toLocaleString()}</time>
+        </button>
+      ))}
+      <div className="flex gap-4">
+        {offset > 0 && <button className="ui-link" onClick={() => setOffset(0)}>Latest</button>}
+        {data?.next && <button className="ui-link" onClick={() => setOffset(data.next)}>Older transactions</button>}
+      </div>
+    </div>
+  );
 }
 
 function SavedChats({ token, open }) {
@@ -90,6 +121,7 @@ function HistoryDetail({ entry, token, back }) {
 }
 
 export default function CustomerHistory({ customer, history, error, onClose, onRetry, token, onOrder, onReturn, disabled, newChat }) {
+  const [showPayments, setShowPayments] = useState(false);
   const [entry, setEntry] = useState(null);
   const panelRef = useRef(null);
 
@@ -165,6 +197,11 @@ export default function CustomerHistory({ customer, history, error, onClose, onR
           )}
 
           <button type="button" className="ui-button ui-button-primary px-3 py-2 text-sm" onClick={newChat}>New Chat</button>
+          <section>
+            <button type="button" className="ui-link text-sm font-semibold" aria-expanded={showPayments}
+              onClick={() => setShowPayments(!showPayments)}>Refunds and credits</button>
+            {showPayments && !entry && <SavedResolutions key={token} token={token} />}
+          </section>
           <SavedChats token={token} open={setEntry} />
           {error ? (
             <div className="space-y-3 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] p-3">

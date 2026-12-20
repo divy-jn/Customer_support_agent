@@ -127,7 +127,8 @@ RAGSkill = AgentSkill(
     domain_rules=[
         "ONLY answer based on the provided CONTEXT. Do NOT use any external knowledge.",
         "When referencing policies (return window, warranty period, etc.), quote the exact numbers from the context.",
-        "CRITICAL: If you use information from the CONTEXT, you MUST cite the source document name naturally in your response or at the end. For example: 'According to our Return Policy...' or 'Source: return_policy.md'.",
+        "A duration alone does not specify when it starts. Never assume purchase, delivery, or approval dates.",
+        "Cite the exact source filename from CONTEXT at the end of each policy answer.",
         "Do NOT fabricate source names; only use the exact names provided in the CONTEXT."
     ],
     expected_output="A concise, friendly, and professional response strictly grounded in the provided context, complete with source citations.",

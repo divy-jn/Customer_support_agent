@@ -45,8 +45,9 @@ class ConnectionManager:
     presence and delivery stay in this process until shared pub/sub is added.
     """
     def __init__(self):
-        # Maps session_id -> WebSocket
+        # Keep a representative socket for presence and all live tabs for delivery.
         self.active_connections: Dict[str, WebSocket] = {}
+        self._tabs: Dict[str, List[WebSocket]] = {}
         # Maps session_id -> List of active agent WebSockets (for dashboard monitoring/takeover)
         self.agent_connections: Dict[str, List[WebSocket]] = {}
         # Heartbeat tasks per session_id
@@ -55,6 +56,7 @@ class ConnectionManager:
     async def connect_customer(self, websocket: WebSocket, session_id: str):
         """Accept a customer's WebSocket connection."""
         await websocket.accept()
+        self._tabs.setdefault(session_id, []).append(websocket)
         self.active_connections[session_id] = websocket
         _connection_metrics["total_customer_connects"] += 1
 
@@ -67,7 +69,8 @@ class ConnectionManager:
         )
 
         # Start heartbeat for this connection
-        self._start_heartbeat(session_id)
+        if session_id not in self._heartbeat_tasks:
+            self._start_heartbeat(session_id)
 
     async def connect_agent(self, websocket: WebSocket, session_id: str):
         """Accept an agent's WebSocket connection for monitoring."""
@@ -97,22 +100,16 @@ class ConnectionManager:
 
     def disconnect_customer(self, session_id: str, websocket: WebSocket = None):
         """Remove a customer's connection."""
-        if session_id in self.active_connections:
-            # Only remove if the disconnecting websocket matches the currently active one
-            if websocket is None or self.active_connections[session_id] == websocket:
-                del self.active_connections[session_id]
-                _connection_metrics["total_customer_disconnects"] += 1
-
-                # Cancel heartbeat
-                self._cancel_heartbeat(session_id)
-
-            logger.info(
-                f"Customer disconnected: {session_id}",
-                extra={
-                    "session_id": session_id,
-                    "active_customers": len(self.active_connections),
-                },
-            )
+        tabs = self._tabs.get(session_id, [])
+        if websocket is not None and websocket in tabs:
+            tabs.remove(websocket)
+            _connection_metrics["total_customer_disconnects"] += 1
+        if tabs and websocket is not None:
+            self.active_connections[session_id] = tabs[-1]
+            return
+        self._tabs.pop(session_id, None)
+        self.active_connections.pop(session_id, None)
+        self._cancel_heartbeat(session_id)
 
     def disconnect_agent(self, websocket: WebSocket, session_id: str):
         """Remove an agent's connection."""
@@ -128,17 +125,27 @@ class ConnectionManager:
             )
 
     async def send_personal_message(self, message: dict, session_id: str):
-        """Send a message directly to a specific customer."""
-        websocket = self.active_connections.get(session_id)
-        if websocket:
+        await self.send_to_tabs(message, session_id)
+
+    async def send_to_tabs(self, message: dict, session_id: str, *, exclude=None):
+        primary = self.active_connections.get(session_id)
+        if primary is None:
+            return
+        payload = json.dumps(message)
+
+        async def send(socket):
             try:
-                await websocket.send_text(json.dumps(message))
-            except Exception as e:
-                logger.error(
-                    f"Error sending message to {session_id}: {e}",
-                    extra={"session_id": session_id, "error": str(e)},
-                )
-                self.disconnect_customer(session_id, websocket)
+                await asyncio.wait_for(socket.send_text(payload), timeout=5)
+            except Exception:
+                logger.warning("Dropping unresponsive customer connection")
+                self.disconnect_customer(session_id, socket)
+                try:
+                    await asyncio.wait_for(socket.close(), timeout=1)
+                except Exception:
+                    pass
+
+        await asyncio.gather(*(send(ws) for ws in tuple(self._tabs.get(session_id, [primary]))
+                               if ws is not exclude))
 
     async def broadcast_to_agents(self, message: dict, session_id: str):
         """Broadcast a message to all agents monitoring this session."""
@@ -200,17 +207,7 @@ class ConnectionManager:
         try:
             while session_id in self.active_connections:
                 await asyncio.sleep(interval)
-                ws = self.active_connections.get(session_id)
-                if ws:
-                    try:
-                        await ws.send_text(json.dumps({"type": "ping", "ts": "heartbeat"}))
-                    except Exception:
-                        logger.info(
-                            f"Heartbeat failed, removing stale connection: {session_id}",
-                            extra={"session_id": session_id},
-                        )
-                        self.disconnect_customer(session_id, ws)
-                        break
+                await self.send_to_tabs({"type": "ping", "ts": "heartbeat"}, session_id)
         except asyncio.CancelledError:
             pass
 

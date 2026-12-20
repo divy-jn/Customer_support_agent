@@ -27,11 +27,13 @@ from app.agents.payment_agent import handle_payment_request
 from app.agents.general_agent import handle_general_request
 from app.agents.routing_policy import (
     asks_to_escalate_lookup, extract_ticket_id, is_descriptive_order_lookup, is_lookup_followup,
-    is_order_delivery_date_question, is_ticket_status_query,
+    is_arrival_followup, is_order_delivery_date_question, is_ticket_status_query,
     normalize_intent, telemetry_entity_keys, telemetry_intent,
 )
 from app.config import settings
-from app.models import LookupContext, OrchestrationDomain, RouterFailureType, WorkflowState
+from app.models import (
+    LookupContext, OrchestrationDomain, RouterDiagnostics, RouterFailureType, SemanticRouteResult, WorkflowState,
+)
 from app.tools import create_ticket, find_customer_support_cases, get_ticket, update_ticket
 
 logger = logging.getLogger(__name__)
@@ -68,15 +70,35 @@ class DomainAgentState(AgentState):
 
 async def semantic_supervisor_node(state: DomainAgentState) -> dict[str, Any]:
     """Classify facts, then let the Supervisor own the workflow transition."""
-    semantic = await semantic_router.classify_semantic_intent(
-        message=state["message"],
-        conversation_history=state.get("conversation_history", []),
-    )
-
     base_workflow = state.get("workflow_state") or {
         "session_id": state.get("session_id", "unknown"),
         "customer_id": state.get("customer_id"),
     }
+
+    # Only an unambiguous follow-up to a single owned order can skip the classifier.
+    # The order agent still reads and verifies the current record on every request.
+    mode = state.get("architecture_mode") or settings.agent_architecture_mode
+    direct_lookup = False
+    if (mode == "v2_all" and not state.get("pending_approval") and isinstance(base_workflow, dict)
+            and is_arrival_followup(state["message"])):
+        try:
+            previous = WorkflowState.from_legacy(base_workflow)
+            direct_lookup = bool(
+                previous.customer_id and previous.customer_id == state.get("customer_id")
+                and previous.session_id == state.get("session_id")
+                and previous.lookup_context and previous.lookup_context.kind == "order"
+            )
+        except (ValueError, TypeError):
+            pass
+    if direct_lookup:
+        semantic = SemanticRouteResult(
+            domain="order", intent="track_order", sentiment="neutral", urgency="low",
+            confidence=1.0, is_continuation=True, diagnostics=RouterDiagnostics(failure_type=RouterFailureType.SUCCESS),
+        )
+    else:
+        semantic = await semantic_router.classify_semantic_intent(
+            message=state["message"], conversation_history=state.get("conversation_history", []),
+        )
 
     pre_turn_domain = (
         base_workflow.get("active_domain") if isinstance(base_workflow, dict)
@@ -84,7 +106,7 @@ async def semantic_supervisor_node(state: DomainAgentState) -> dict[str, Any]:
     )
     telemetry = {
         "semantic_confidence": semantic.confidence,
-        "raw_classifier_intent": telemetry_intent(semantic.intent),
+        "raw_classifier_intent": None if direct_lookup else telemetry_intent(semantic.intent),
         "is_continuation": semantic.is_continuation,
         "entity_keys": telemetry_entity_keys(semantic.entities),
         "semantic_failure_type": semantic.diagnostics.failure_type.value,
@@ -93,7 +115,7 @@ async def semantic_supervisor_node(state: DomainAgentState) -> dict[str, Any]:
         ),
     }
 
-    current_mode = state.get("architecture_mode") or settings.agent_architecture_mode
+    current_mode = mode
     if current_mode in {"legacy", "shadow"}:
         current_mode = "v2_product"
 

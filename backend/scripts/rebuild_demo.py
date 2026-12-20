@@ -48,6 +48,7 @@ APP_TABLES = (
     "order_delivery_disputes",
     "customer_credits",
     "claim_resolution_acceptances",
+    "claim_worker_heartbeats",
     "claim_photo_routing_decisions",
     "claim_photo_review_routes",
     "claim_photo_reports",
@@ -69,6 +70,7 @@ APP_TABLES = (
     "payment_compensation_allocations",
     "payment_compensation_records",
     "payment_records",
+    "order_cancellation_reasons",
     "order_items",
     "orders",
     "products",
@@ -488,6 +490,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Install refund reconciliation queue links without reseeding.",
     )
+    mode.add_argument(
+        "--add-worker-recovery",
+        action="store_true",
+        help="Install claim retry tracking and worker heartbeats without reseeding.",
+    )
     parser.add_argument(
         "--confirm",
         type=str,
@@ -531,6 +538,7 @@ def main(argv: list[str] | None = None) -> int:
             (args.add_claim_photo_routing, "CLAIM PHOTO ROUTING"),
             (args.add_claim_resolution_offers, "CLAIM RESOLUTION OFFERS"),
             (args.add_claim_refund_reconciliation, "CLAIM REFUND RECONCILIATION"),
+            (args.add_worker_recovery, "WORKER RECOVERY"),
         )
         if section := next((name for enabled, name in sections if enabled), None):
             raw_url = get_demo_database_url()

@@ -38,18 +38,15 @@ This document provides a complete, 8-10 minute demonstration script designed for
 **What to say:**
 > *"This demonstrates the DB Agent executing a SQL tool via the FastAPI backend. Most importantly, the LLM isn't trusted with the Customer ID. The backend securely injects the authenticated JWT `customer_id` into the tool call, ensuring cross-customer data leakage is impossible."*
 
-### 4. Cancellation (High-Risk Approval Flow)
-**What you do:** Ask to cancel a specific order.
-**Example Message:** `"Cancel my order for the UltraBook Pro 15."`
-**Expected UI Behavior:** The AI identifies the order ID, but **does not execute the cancellation**. Instead, the UI displays an explicit "Pending Approval" dialog asking for confirmation.
-**What to say:**
-> *"For destructive actions, LangGraph intercepts the execution. The graph enters a pending state and waits for human confirmation. This guarantees that an autonomous LLM cannot accidentally or maliciously delete data without the user explicitly approving the exact parameters."*
+### 4. Request a cancellation
 
-### 5. Confirming the Action
-**What you do:** Click "Yes" or type `"Yes"`.
-**Expected UI Behavior:** The AI executes the cancellation, updates the database, and confirms the new status.
-**What to say:**
-> *"Once confirmed, the LangGraph state machine progresses to the execution node, fires the Supabase update, and generates a final response."*
+Choose an active, unshipped demo order and ask to cancel it by order number. Type “yes” to show that a chat reply cannot cancel the order. Select **Other** and enter a short explanation. Click **Review cancellation** and check the order number and reason.
+
+### 5. Confirm or keep the order
+
+Click **Keep my order** to dismiss the request without changing the order. To demonstrate a cancellation, repeat the request on a disposable demo order and click **Confirm cancellation**. A second tab in the same session should show the outcome too.
+
+If the result is uncertain, wait for verification or a support ticket. The app checks the original receipt before reporting success.
 
 ### 6. Human Escalation (WebSocket Handoff)
 **What you do:** Pretend to be frustrated or explicitly ask for a human.

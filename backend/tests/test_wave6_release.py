@@ -111,7 +111,7 @@ async def test_schema_cache_failure_keeps_human_session(monkeypatch, local_sessi
 @pytest.mark.parametrize("name,args,kwargs", [
     ("create_ticket", (7, "Subject", "Description"), {}),
     ("update_ticket", (42,), {"status": "closed"}),
-    ("cancel_order", (13,), {}),
+    ("cancel_order", (13,), {"reason": "mistake"}),
 ])
 def test_staff_mcp_mutations_require_request_id_and_delegate(monkeypatch, name, args, kwargs):
     from app.mcp import db_server

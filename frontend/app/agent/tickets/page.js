@@ -36,6 +36,59 @@ function StatusField({ ticket, onChange, updating, className }) {
   );
 }
 
+function DemoRefund({ ticket, onSettled }) {
+  const [state, setState] = useState("idle");
+  const inFlight = useRef(false);
+  const detail = ticket.refund_reconciliation;
+  if (!detail) return null;
+  if (ticket.simulated_refund_at) return <p role="status">Demo refund settled. No real money moved.</p>;
+  if (!ticket.demo_refund || !["open", "in_progress", "escalated"].includes(ticket.status)) return null;
+
+  async function settle() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setState("sending");
+    try {
+      const response = await agentFetch(`${API_BASE}/api/v1/tickets/${ticket.id}/simulate-refund`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ acceptance_id: detail.acceptance_id }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) throw new Error();
+      const receipt = await response.json();
+      if (receipt.status !== "refund_settled" || !receipt.at) throw new Error();
+      onSettled(receipt.at);
+    } catch {
+      setState("error");
+    } finally {
+      inFlight.current = false;
+    }
+  }
+
+  return (
+    <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3 text-sm">
+      <h3 className="font-semibold">Demo refund · INR {detail.amount_inr}</h3>
+      <p>Verify the accepted items and amounts. This records a simulated settlement without transferring money.</p>
+      <ul>{detail.items.map((item) => (
+        <li key={item.line_id}>{item.quantity} × {item.name} · INR {detail.line_amounts[item.line_id] ?? "0.00"}</li>
+      ))}</ul>
+      {state === "error" && <p role="alert">Couldn’t confirm settlement. Refresh the ticket or retry.</p>}
+      <div className="flex flex-wrap gap-2">
+        {state === "idle" ? (
+          <button type="button" className="ui-button ui-button-secondary min-h-10 px-3" onClick={() => setState("review")}>Review demo refund</button>
+        ) : (
+          <>
+            <button type="button" className="ui-button ui-button-primary min-h-10 px-3" disabled={state === "sending"} onClick={settle}>
+              {state === "sending" ? "Recording…" : "Confirm simulated refund"}
+            </button>
+            <button type="button" className="ui-button ui-button-secondary px-3" disabled={state === "sending"} onClick={() => setState("idle")}>Back</button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function TicketsPage() {
   const [directory, setDirectory] = useState({ status: "loading" });
   const [pageIndex, setPageIndex] = useState(0);
@@ -196,6 +249,10 @@ export default function TicketsPage() {
           </dl>
           {selectedTicket.description && <p className="break-words text-sm text-[var(--text-secondary)]">{selectedTicket.description}</p>}
           {selectedTicket.resolution && <div><h3 className="text-sm font-semibold">Resolution</h3><p className="mt-1 break-words text-sm">{selectedTicket.resolution}</p></div>}
+          <DemoRefund key={`refund-${selectedTicket.id}`} ticket={selectedTicket} onSettled={(at) => {
+            setSelectedTicket((current) => current?.id === selectedTicket.id ? { ...current, simulated_refund_at: at } : current);
+            setRevision((current) => current + 1);
+          }} />
           <ClaimEvidencePanel key={selectedTicket.id} ticketId={selectedTicket.id} />
         </section>
       )}

@@ -109,7 +109,7 @@ def test_normal_worker_issues_committed_credit(basket, test_postgres_dsn, fake_v
     dsn = test_postgres_dsn
     claim, _ = _accepted_300_50(dsn, basket)
     with _start_worker(dsn, fake_vision_service, tmp_path, "credit-issuance") as worker:
-        _wait_for(lambda: _status(claim).json()["status"], "credit_issued", worker)
+        _wait_for(lambda: _status(claim).json()["status"], "credit_issued", worker, timeout=75)
     assert _status(claim).json()["amount_inr"] == "300.50"
 
 
@@ -147,8 +147,12 @@ def test_rollback_preserves_reservation_and_retry_issues(basket, test_postgres_d
                FOR EACH ROW EXECUTE FUNCTION public.reject_test_credit()"""
         )
     try:
-        assert run_batch(dsn) == (0, 1)
         with closing(psycopg2.connect(dsn)) as conn, conn.cursor() as cur:
+            started, = _row(cur, "SELECT clock_timestamp()", ())
+            assert run_batch(dsn, retry_delay=0.4) == (0, 1)
+            attempts, due = _row(cur, """SELECT credit_issue_attempts, credit_next_attempt_at
+                                         FROM public.claim_resolution_acceptances WHERE claim_id = %s""", (claim[1],))
+            assert attempts == 1 and (due - started).total_seconds() >= 0.4
             assert _row(cur, "SELECT issued_credit_reference FROM public.claim_resolution_acceptances WHERE claim_id = %s",
                         (claim[1],)) == (None,)
             assert _row(cur, "SELECT count(*) FROM public.customer_credits WHERE claim_id = %s", (claim[1],)) == (0,)
@@ -166,7 +170,9 @@ def test_rollback_preserves_reservation_and_retry_issues(basket, test_postgres_d
     assert run_batch(dsn) == (1, 0)
 
 
-def test_month_end_expiry_uses_calendar_months(basket, test_postgres_dsn):
+@pytest.mark.parametrize("db_zone", ["UTC", "Asia/Kolkata"])
+def test_month_end_expiry_uses_calendar_months(basket, test_postgres_dsn, monkeypatch, db_zone):
+    monkeypatch.setenv("PGOPTIONS", f"-c timezone={db_zone}")
     dsn = test_postgres_dsn
     claim, _ = _accepted_300_50(dsn, basket)
     with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
@@ -243,8 +249,8 @@ def test_failed_first_credit_does_not_starve_second_after_worker_restart(
             )[0] >= 1
 
     try:
-        with _start_worker(dsn, fake_vision_service, tmp_path, "first-attempt", retry_seconds=10) as worker:
-            _wait_for(first_attempt_recorded, True, worker)
+        with _start_worker(dsn, fake_vision_service, tmp_path, "first-attempt", retry_seconds=300) as worker:
+            _wait_for(first_attempt_recorded, True, worker, timeout=75)
         with closing(psycopg2.connect(dsn)) as conn, conn.cursor() as cur:
             attempts, due, reservation = _row(
                 cur, """SELECT credit_issue_attempts, credit_next_attempt_at, issued_credit_reference
@@ -257,7 +263,7 @@ def test_failed_first_credit_does_not_starve_second_after_worker_restart(
         assert _status(second).json()["status"] == "credit_choice_recorded"
         assert not _credit_exists(dsn, second)
         with _start_worker(dsn, fake_vision_service, tmp_path, "after-restart", retry_seconds=10) as worker:
-            _wait_for(lambda: _credit_exists(dsn, second), True, worker)
+            _wait_for(lambda: _credit_exists(dsn, second), True, worker, timeout=75)
             assert _status(first).json()["status"] == "credit_choice_recorded"
             with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
                 assert _row(cur, "SELECT credit_issue_attempts FROM public.claim_resolution_acceptances WHERE claim_id = %s",
@@ -265,6 +271,9 @@ def test_failed_first_credit_does_not_starve_second_after_worker_restart(
             with closing(psycopg2.connect(dsn)) as conn, conn, conn.cursor() as cur:
                 cur.execute("DROP TRIGGER reject_first_credit ON public.customer_credits")
                 cur.execute("DROP FUNCTION public.reject_first_credit()")
+                # Drive the retry clock explicitly. Cold worker startup can exceed ten seconds.
+                cur.execute("""UPDATE public.claim_resolution_acceptances
+                               SET credit_next_attempt_at = clock_timestamp() WHERE claim_id = %s""", (first[1],))
             _wait_for(lambda: _credit_exists(dsn, first), True, worker)
         assert _status(first).json()["credit_reference"] == f"store-credit:{first_acceptance['acceptance_id']}"
         assert run_batch(dsn, batch_size=1) == (0, 0)

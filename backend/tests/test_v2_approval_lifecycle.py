@@ -23,6 +23,7 @@ Covers all 20 enumerated cases required by PROMPT 4:
 20. Telemetry distinguishes proposed, approved, executing, succeeded, rejected, failed, and uncertain outcomes as applicable.
 """
 
+from tests.approval_events import decision_event
 import asyncio
 import json
 import logging
@@ -84,7 +85,7 @@ async def test_v2_cancellation_proposal_creates_approval_without_mutating_order(
     }
     result = await handle_order_request(state)
 
-    assert result["response"] == "I'd like to cancel order #101 for you. Shall I go ahead?"
+    assert result["response"] == "To cancel order #101, choose a reason below and review your choice before confirming."
     assert result["escalated"] is False
     assert "pending_approval" in result
 
@@ -502,11 +503,10 @@ async def test_tool_error_or_failed_rpc_does_not_produce_false_success_response(
 @pytest.mark.asyncio
 @patch("app.tools.track_order")
 @patch("app.tools.cancel_order")
-async def test_uncertain_timeout_is_reconciled_using_stable_operation_key(mock_cancel, mock_track):
-    """Case 16: An uncertain timeout is reconciled using the stable operation key and current order state."""
+async def test_cancelled_state_alone_cannot_confirm_timed_out_request(mock_cancel, mock_track):
     # Simulate cancel_order timing out
     mock_cancel.side_effect = asyncio.TimeoutError()
-    # Reconciliation check verifies that the order was indeed cancelled
+    # A different request could have changed the status.
     mock_track.return_value = json.dumps({"id": 1414, "status": "cancelled"})
 
     approval = create_pending_approval(
@@ -517,12 +517,13 @@ async def test_uncertain_timeout_is_reconciled_using_stable_operation_key(mock_c
         message="Cancel order #1414?",
     )
 
-    result = await execute_approved_action(approval, authenticated_customer_id=35, session_id="sess-16")
-    # Through reconciliation, it determines success honestly
-    assert result.success is True
-    assert result.status == ApprovalStatus.SUCCEEDED
-    assert "Order #1414 has been cancelled." in result.response_text
-    mock_track.assert_called_once_with(order_id=1414, customer_id=35)
+    with patch("app.tools.supabase.table") as table:
+        table.return_value.select.return_value.eq.return_value.eq.return_value.execute.return_value.data = []
+        result = await execute_approved_action(approval, authenticated_customer_id=35, session_id="sess-16")
+    assert not result.success and result.is_uncertain
+    assert result.status == ApprovalStatus.UNCERTAIN
+    assert result.operation_key == str(approval.operation_key)
+    mock_track.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -929,7 +930,7 @@ async def test_contract_reconciliation_unproven_timeout_reports_uncertain(mock_c
 
         result = await execute_approved_action(approval, authenticated_customer_id=50, session_id="sess-reconcile-uncert")
         assert result.success is False
-        assert result.status == ApprovalStatus.FAILED
+        assert result.status == ApprovalStatus.UNCERTAIN
         assert result.is_uncertain is True
         assert "timed out" in result.response_text
 
@@ -1015,7 +1016,7 @@ async def test_contract_websocket_uses_approval_operation_key_not_turn_request_i
     assert turn_request_id != biz_op_key
 
     client_messages = [
-        json.dumps({"message": "yes", "client_request_id": turn_request_id}),
+        json.dumps(decision_event(pending, turn_request_id)),
     ]
     msg_idx = 0
     sent_messages = []
@@ -1084,7 +1085,7 @@ async def test_contract_concurrent_websocket_confirmations_single_execution(mock
             nonlocal sent_yet
             if not sent_yet:
                 sent_yet = True
-                return json.dumps({"message": "yes", "client_request_id": str(uuid.uuid4())})
+                return json.dumps(decision_event(pending, str(uuid.uuid4())))
             await stop_event.wait()
             raise RuntimeError("Done")
         ws = AsyncMock(spec=WebSocket)

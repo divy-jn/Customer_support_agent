@@ -219,8 +219,10 @@ def claim_pending_approval_in_session(
             if datetime.now(timezone.utc) > datetime.fromisoformat(exp_str):
                 p_data["status"] = ApprovalStatus.EXPIRED.value
                 return ApprovalClaimOutcome.EXPIRED, "Approval request has expired."
-        except Exception:
-            pass
+        except (TypeError, ValueError):
+            return ApprovalClaimOutcome.EXPIRED, "Invalid approval expiry."
+    else:
+        return ApprovalClaimOutcome.EXPIRED, "Missing approval expiry."
 
     # Signature verification (cryptographic integrity)
     if not p.signature or not verify_approval_signature(p):
@@ -379,7 +381,7 @@ async def reconcile_uncertain_operation(
     """
     Reconcile an uncertain operation outcome against authoritative database records.
     Prioritizes the durable idempotency_records table using (customer_id, operation_key).
-    Falls back to resource status lookup if the idempotency record lookup fails or is unavailable.
+    Current order status alone cannot prove the outcome of this specific write.
     """
     order_id = approval.params.get("order_id")
     action = approval.action
@@ -388,15 +390,17 @@ async def reconcile_uncertain_operation(
     # 1. Authoritative check: Query idempotency_records by (customer_id, client_request_id)
     try:
         from app.tools import supabase
-        resp = await asyncio.to_thread(
+        resp = await asyncio.wait_for(asyncio.to_thread(
             lambda: supabase.table("idempotency_records")
             .select("operation_type, canonical_target, terminal_result")
             .eq("customer_id", authenticated_customer_id)
             .eq("client_request_id", op_key)
             .execute()
-        )
+        ), timeout=4)
         if resp and getattr(resp, "data", None):
             record = resp.data[0]
+            if record.get("operation_type") != action or record.get("canonical_target") != str(order_id):
+                return None
             term = record.get("terminal_result")
             if term and isinstance(term, dict):
                 # Authoritative terminal result recorded by PostgreSQL
@@ -426,36 +430,6 @@ async def reconcile_uncertain_operation(
     except Exception as e:
         logger.warning(f"Could not query idempotency_records for reconciliation of {op_key}: {e}")
 
-    # 2. Secondary fallback / status check
-    from app.tools import track_order
-
-    try:
-        if action == "cancel_order":
-            order_raw = await asyncio.to_thread(track_order, order_id=order_id, customer_id=authenticated_customer_id)
-            order_data = json.loads(order_raw)
-            if order_data.get("status") == "cancelled":
-                return ApprovalExecutionResult(
-                    success=True,
-                    action=action,
-                    operation_key=op_key,
-                    response_text=f"Order #{order_id} has been cancelled.",
-                    raw_result=order_data,
-                    status=ApprovalStatus.SUCCEEDED,
-                    is_uncertain=False,
-                )
-            elif order_data.get("status") == "active":
-                return ApprovalExecutionResult(
-                    success=False,
-                    action=action,
-                    operation_key=op_key,
-                    response_text=f"Order #{order_id} cancellation could not be confirmed; order remains active.",
-                    raw_result=order_data,
-                    error="Order remains active after timeout",
-                    status=ApprovalStatus.FAILED,
-                    is_uncertain=False,
-                )
-    except Exception as e:
-        logger.error(f"Reconciliation resource status check failed for operation {op_key}: {e}")
     return None
 
 
@@ -464,6 +438,7 @@ async def execute_approved_action(
     authenticated_customer_id: int,
     session_id: str,
     timeout_seconds: float = 10.0,
+    *, cancellation: dict | None = None,
 ) -> ApprovalExecutionResult:
     """
     Execute an approved mutation within the single trusted boundary.
@@ -558,6 +533,7 @@ async def execute_approved_action(
             raw = await asyncio.wait_for(
                 asyncio.to_thread(
                     cancel_order,
+                    **(cancellation or {}),
                     order_id=order_id,
                     customer_id=authenticated_customer_id,
                     client_request_id=op_key,
@@ -588,6 +564,8 @@ async def execute_approved_action(
         if not isinstance(payload, dict):
             payload = {"error": f"Tool response is not a valid JSON dictionary: {raw}"}
 
+        if payload.get("uncertain"):
+            raise asyncio.TimeoutError("Write acknowledgement missing")
         if "error" in payload:
             err_msg = str(payload["error"])
             if action == "cancel_order":
@@ -651,7 +629,7 @@ async def execute_approved_action(
             status=ApprovalStatus.SUCCEEDED,
         )
 
-    except asyncio.TimeoutError:
+    except (OSError, asyncio.TimeoutError):
         logger.error(
             f"Timeout executing approved action {action} (operation_key={op_key}) for customer {authenticated_customer_id}"
         )
@@ -665,7 +643,7 @@ async def execute_approved_action(
             operation_key=op_key,
             response_text=f"The operation timed out while processing order #{order_id}. I am checking the status to ensure it was handled correctly.",
             error="Operation timed out before confirming result",
-            status=ApprovalStatus.FAILED,
+            status=ApprovalStatus.UNCERTAIN,
             is_uncertain=True,
         )
     except Exception as e:

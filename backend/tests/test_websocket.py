@@ -275,47 +275,6 @@ class TestWebSocketConnection:
         # Validate that the DB upsert was called
         assert mock_supabase.table.called
 
-    @pytest.mark.skip(reason="Hangs with TestClient WebSocket concurrent connection")
-    @patch("app.escalation.service.EscalationService.escalate_session")
-    @patch("app.persistence.escalation.ensure_durable_escalation_state")
-    def test_failed_durable_takeover_does_not_mutate_mode(self, mock_get_session_state, mock_escalate, auth_token, agent_token):
-        from app.models import EscalationLifecycleStatus
-        from app.escalation.service import EscalationResult
-        mock_get_session_state.return_value = EscalationLifecycleStatus.NONE
-        
-        # Mock the service to fail
-        mock_escalate.return_value = EscalationResult(status="error", message="Simulated DB Failure", session_id="test_session", error="Simulated DB Failure")
-        
-        client = TestClient(app)
-        import uuid
-        session_id = f"test-takeover-fail-{uuid.uuid4().hex[:6]}"
-        
-        # Customer connects
-        with client.websocket_connect(f"/ws/chat/{session_id}?token={auth_token}") as customer_ws:
-            customer_ws.receive_json() # welcome
-            
-            # Agent connects using an isolated client to avoid Starlette portal contention
-            agent_client = TestClient(app)
-            with agent_client.websocket_connect(f"/ws/agent/{session_id}?token={agent_token}") as agent_ws:
-                agent_ws.receive_json() # session state
-                
-                # Agent tries to take over
-                req_id = str(uuid.uuid4())
-                agent_ws.send_json({"type": "takeover", "agent_name": "Test Human", "client_request_id": req_id})
-                
-                # Agent should receive error
-                err = agent_ws.receive_json()
-                assert err["type"] == "error"
-                assert "Simulated DB Failure" in err["message"]
-                
-                # Customer should NOT receive takeover message
-                # Send a message from agent to prove mode is still AI
-                agent_ws.send_json({"type": "agent_message", "message": "hello", "agent_name": "Test Human"})
-                
-                err2 = agent_ws.receive_json()
-                assert err2["type"] == "error"
-                assert "Take over the conversation before sending" in err2["message"]
-
     @patch("app.persistence.escalation.ensure_durable_escalation_state")
     def test_reconnect_reads_persisted_state_correctly(self, mock_get_session_state, auth_token, monkeypatch):
         from app.models import EscalationLifecycleStatus
@@ -384,70 +343,6 @@ class TestWebSocketConnection:
             # Should receive typing or agent_response
             response = ws2_conn.receive_json()
             assert response["type"] in ("typing", "agent_response", "ping"), response
-
-class TestHumanHandover:
-    """Test human-agent takeover and release flows."""
-
-    @pytest.mark.skip(reason="Hangs with TestClient WebSocket")
-    def test_agent_takeover_and_release(self, auth_token):
-        """Complete lifecycle: AI -> Human Takeover -> Human Message -> Release -> AI."""
-        client = TestClient(app)
-        session_id = "test-handover-session-001"
-        
-        # 1. Customer connects
-        with client.websocket_connect(f"/ws/chat/{session_id}?token={auth_token}") as customer_ws:
-            welcome = customer_ws.receive_json()
-            assert welcome["type"] == "system"
-            
-            # 2. Agent connects to dashboard
-            with client.websocket_connect(f"/ws/agent/{session_id}?agent_secret=test-agent-secret") as agent_ws:
-                agent_welcome = agent_ws.receive_json()
-                assert agent_welcome["type"] == "session_state"
-                
-                # 3. Agent takes over
-                agent_ws.send_json({"type": "takeover", "agent_name": "Test Human", "client_request_id": str(uuid.uuid4())})
-                
-                # Customer should receive system message about takeover
-                cust_takeover_msg = customer_ws.receive_json()
-                # Skip ping/typing if any
-                while cust_takeover_msg["type"] in ("ping", "typing"):
-                    cust_takeover_msg = customer_ws.receive_json()
-                
-                assert cust_takeover_msg["type"] == "system"
-                assert cust_takeover_msg["mode"] == "human"
-                
-                # 4. Customer sends a message in human mode
-                customer_ws.send_json({"message": "Hello Human", "client_request_id": str(uuid.uuid4())})
-                
-                # Agent should receive customer message
-                agent_receives_msg = agent_ws.receive_json()
-                while agent_receives_msg["type"] in ("ping", "typing"):
-                    agent_receives_msg = agent_ws.receive_json()
-                assert agent_receives_msg["type"] == "customer_message"
-                assert agent_receives_msg["message"] == "Hello Human"
-                
-                # 5. Agent sends a message
-                agent_ws.send_json({"type": "agent_message", "message": "Hi, I am human", "agent_name": "Test Human"})
-                
-                # Customer receives agent message
-                cust_agent_msg = customer_ws.receive_json()
-                while cust_agent_msg["type"] in ("ping", "typing"):
-                    cust_agent_msg = customer_ws.receive_json()
-                
-                assert cust_agent_msg["type"] == "agent_response"
-                assert cust_agent_msg["message"] == "Hi, I am human"
-                assert cust_agent_msg["agent_name"] == "Test Human"
-                
-                # 6. Agent releases conversation
-                agent_ws.send_json({"type": "release", "client_request_id": str(uuid.uuid4())})
-                
-                # Customer receives release system message
-                cust_release_msg = customer_ws.receive_json()
-                while cust_release_msg["type"] in ("ping", "typing"):
-                    cust_release_msg = customer_ws.receive_json()
-                
-                assert cust_release_msg["type"] == "system"
-                assert cust_release_msg["mode"] == "ai"
 
 class TestDualActiveSessions:
     """Test connection management for the same session and same customer.
@@ -562,7 +457,15 @@ class TestIdempotency:
 
 
 @pytest.mark.asyncio
-async def test_v2_pending_approval_executes_with_confirmation_request_id(monkeypatch):
+@pytest.mark.parametrize("reply", [
+    "Where is order #123?", "How long would it take to cancel an order?",
+    "Yes, cancel order #456", "What is the status of order #1234?",
+    "Yes, please cancel order #123", "yes", "What payment methods do you accept?",
+    {"reason": "mistake", "order_id": 456}, {"approval_id": "stale", "reason": "mistake"},
+    {}, {"reason": "other", "explanation": "   "}, {"reason": "invented"},
+    {"reason": "mistake"}, {"reason": "other", "explanation": "Moving home"},
+])
+async def test_v2_pending_approval_requires_bound_decision(monkeypatch, reply):
     import uuid
     from types import SimpleNamespace
     from app.models import EscalationLifecycleStatus
@@ -570,6 +473,7 @@ async def test_v2_pending_approval_executes_with_confirmation_request_id(monkeyp
     from app.websocket.chat_handler import handle_customer_ws, session_store
     from app.agents.approval_service import create_pending_approval, ApprovalExecutionResult, ApprovalStatus
 
+    monkeypatch.setattr("app.websocket.rate_limiter.consume_customer_message", AsyncMock(return_value=True))
     session_id = f"approval_{uuid.uuid4().hex}"
     first_request_id = str(uuid.uuid4())
     approval_request_id = str(uuid.uuid4())
@@ -634,9 +538,13 @@ async def test_v2_pending_approval_executes_with_confirmation_request_id(monkeyp
             })
 
     websocket = AsyncMock()
+    event = {"message": reply} if isinstance(reply, str) else {
+        "type": "approval_response", "decision": "confirm", "action": "cancel_order",
+        "approval_id": pending["approval_id"], "order_id": 123, **reply,
+    }
     websocket.receive_text.side_effect = [
         json.dumps({"message": "Cancel order 123", "client_request_id": first_request_id}),
-        json.dumps({"message": "yes", "client_request_id": approval_request_id}),
+        json.dumps({**event, "client_request_id": approval_request_id}),
         RuntimeError("disconnect"),
     ]
 
@@ -649,7 +557,7 @@ async def test_v2_pending_approval_executes_with_confirmation_request_id(monkeyp
     monkeypatch.setattr("app.websocket.chat_handler.manager.connect_customer", AsyncMock())
     monkeypatch.setattr("app.websocket.chat_handler.manager.send_personal_message", AsyncMock())
     monkeypatch.setattr("app.websocket.chat_handler.manager.broadcast_to_agents", AsyncMock())
-    monkeypatch.setattr("app.websocket.chat_handler.manager.disconnect_customer", AsyncMock())
+    monkeypatch.setattr("app.websocket.chat_handler.manager.disconnect_customer", lambda *_: None)
     monkeypatch.setattr(
         "app.persistence.escalation.ensure_durable_escalation_state",
         lambda *_args, **_kwargs: EscalationLifecycleStatus.NONE,
@@ -669,8 +577,13 @@ async def test_v2_pending_approval_executes_with_confirmation_request_id(monkeyp
 
     await handle_customer_ws(websocket, session_id=session_id, authenticated_customer_id=7)
 
+    if reply not in ({"reason": "mistake"}, {"reason": "other", "explanation": "Moving home"}):
+        execute.assert_not_awaited()
+        assert session["pending_approval"]["status"] == "pending"
+        return
     execute.assert_awaited_once()
     call_kwargs = execute.await_args.kwargs
+    assert call_kwargs["cancellation"]["reason"] == reply["reason"]
     assert call_kwargs["authenticated_customer_id"] == 7
     assert call_kwargs["session_id"] == session_id
     assert "pending_approval" not in session

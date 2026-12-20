@@ -2,6 +2,15 @@ name: Live Bedrock Routing Evaluation
 
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Choose one live Bedrock evaluation (billable)
+        type: choice
+        required: true
+        default: routing
+        options:
+          - routing
+          - support-baseline
 
 permissions:
   contents: read
@@ -44,7 +53,21 @@ jobs:
           role-session-name: routing-eval
 
       - name: Run classifier and dispatch checks
+        if: inputs.suite != 'support-baseline'
         working-directory: backend
         run: >-
           python -m pytest -q -m llm_eval
           tests/evals/test_semantic_routing.py tests/evals/test_incident_routing_live.py
+
+      - name: Evaluate synthetic support cases
+        if: inputs.suite == 'support-baseline'
+        working-directory: backend
+        run: python -m tests.evals.support_baseline --live
+
+      - name: Preserve baseline including failed cases
+        if: always() && inputs.suite == 'support-baseline' && hashFiles('backend/support-baseline.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: support-baseline-${{ github.sha }}
+          path: backend/support-baseline.json
+          retention-days: 7
